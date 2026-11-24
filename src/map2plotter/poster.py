@@ -342,10 +342,10 @@ def create_plotter_poster(g, water, parks, point, compensated_dist, output_file,
 
     texts = plotter.poster_texts(display_city, display_country, *point, width_mm, height_mm)
 
-    plotter.render(
-        output_file, edges, water, parks, crop_xlim, crop_ylim, THEME, texts, plotter_settings, edits
-    )
-    print(f"✓ Done! Plotter SVG saved as {output_file}")
+    standard = plotter_settings.style == "standard"
+    render = plotter.render_standard if standard else plotter.render
+    render(output_file, edges, water, parks, crop_xlim, crop_ylim, THEME, texts, plotter_settings, edits)
+    print(f"✓ Done! {'Standard' if standard else 'Plotter'} SVG saved as {output_file}")
 
 
 def create_poster(
@@ -678,6 +678,13 @@ Examples:
         help="Also stroke the outline of water areas",
     )
     parser.add_argument(
+        "--style",
+        choices=plotter.STYLES,
+        default="plotter",
+        help="'plotter': pen paths with hatched fills (default); 'standard': an ordinary SVG with "
+             "filled areas and roads at their real width, for screens and printing",
+    )
+    parser.add_argument(
         "--cache-only",
         action="store_true",
         help="Never download map data or geocode; fail if the data is not cached",
@@ -754,6 +761,7 @@ def main(argv=None):
         water_spacing=args.water_spacing,
         parks_spacing=args.parks_spacing,
         water_outline=args.water_outline,
+        style=args.style,
     )
 
     if args.output:
@@ -812,7 +820,8 @@ def main(argv=None):
                 output_file = args.output
                 os.makedirs(os.path.dirname(os.path.abspath(output_file)), exist_ok=True)
             else:
-                output_file = generate_output_filename(args.city, theme_name)
+                suffix = f"{theme_name}_standard" if args.style == "standard" else theme_name
+                output_file = generate_output_filename(args.city, suffix)
             create_poster(
                 args.city,
                 args.country,

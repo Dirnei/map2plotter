@@ -1,8 +1,9 @@
 // Zoom and pan for the preview: the stage is resized inside a scrollable viewport.
 // The editor overlay maps pointers through getScreenCTM(), so it works at any zoom.
+// The viewport background is a cutting mat with a centimetre grid at the sheet's real scale.
 
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 8;
+const MAX_ZOOM = 40;
 const STEP = 1.25;
 
 export class Zoom {
@@ -19,7 +20,8 @@ export class Zoom {
     this.label = label;
     this.panning = panning;
     this.zoom = 1;
-    this.aspect = 0.75;
+    this.widthMm = 300;
+    this.heightMm = 400;
     this.pan = null;
 
     viewport.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
@@ -28,16 +30,24 @@ export class Zoom {
     viewport.addEventListener("pointerup", (e) => this.panEnd(e));
     viewport.addEventListener("pointercancel", (e) => this.panEnd(e));
     viewport.addEventListener("auxclick", (e) => e.button === 1 && e.preventDefault());
+    viewport.addEventListener("scroll", () => this.placeGrid(), { passive: true });
     new ResizeObserver(() => this.apply()).observe(viewport);
     this.apply();
   }
 
-  setAspect(aspect) {
-    this.aspect = aspect;
+  get aspect() {
+    return this.widthMm / this.heightMm;
+  }
+
+  /** Sheet size in millimetres: sets the aspect ratio and the mat grid scale. */
+  setPage(widthMm, heightMm) {
+    if (!(widthMm > 0 && heightMm > 0)) return;
+    this.widthMm = widthMm;
+    this.heightMm = heightMm;
     this.apply();
   }
 
-  /** Stage width at 100 % (fits the viewport). */
+  /** Stage width at 100 % (the whole sheet fits the viewport). */
   fitWidth() {
     const style = getComputedStyle(this.viewport);
     const w = this.viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
@@ -51,6 +61,18 @@ export class Zoom {
     this.stage.style.height = `${width / this.aspect}px`;
     this.label.textContent = `${Math.round(this.zoom * 100)}%`;
     this.viewport.classList.toggle("zoomed", this.zoom > 1);
+    const cm = (width / this.widthMm) * 10;
+    this.viewport.style.setProperty("--cm", `${cm}px`);
+    this.viewport.classList.toggle("coarse", cm < 9);
+    this.placeGrid();
+  }
+
+  /** Line the mat grid up with the sheet's top-left corner. */
+  placeGrid() {
+    const vp = this.viewport.getBoundingClientRect();
+    const st = this.stage.getBoundingClientRect();
+    this.viewport.style.setProperty("--ox", `${st.left - vp.left - this.viewport.clientLeft}px`);
+    this.viewport.style.setProperty("--oy", `${st.top - vp.top - this.viewport.clientTop}px`);
   }
 
   /** Zoom to z, keeping the page point under (clientX, clientY) in place (default: viewport centre). */
@@ -67,6 +89,7 @@ export class Zoom {
     const after = this.stage.getBoundingClientRect();
     this.viewport.scrollLeft += after.left + fx * after.width - cx;
     this.viewport.scrollTop += after.top + fy * after.height - cy;
+    this.placeGrid();
   }
 
   in() { this.set(this.zoom * STEP); }
@@ -74,9 +97,10 @@ export class Zoom {
   fit() { this.set(1); }
 
   wheel(e) {
-    if (!e.ctrlKey && !e.metaKey) return;  // plain wheel scrolls
     e.preventDefault();
-    this.set(this.zoom * Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+    // Line/page deltas (mouse wheels on some systems) are much coarser than pixel deltas
+    const delta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    this.set(this.zoom * Math.exp(-delta * 0.002), e.clientX, e.clientY);
   }
 
   panStart(e) {

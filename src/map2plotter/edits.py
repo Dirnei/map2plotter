@@ -14,7 +14,7 @@ import shapely
 from shapely.geometry import Polygon, box
 
 VERSION = 1
-TEXT_KEYS = ("city", "country", "coords", "divider")
+TEXT_KEYS = ("city", "country", "coords", "divider", "attribution")
 LAYERS = (
     "water",
     "parks",

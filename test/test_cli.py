@@ -148,6 +148,20 @@ def test_plotter_fill_options(cli):
     assert out.read_text(encoding="utf-8").startswith("<?xml")
 
 
+def test_standard_style(cli):
+    out = cli.tmp / "s.svg"
+    cli("--style", "standard", "--output", str(out))
+    root = ET.parse(out).getroot()
+    assert root.find(f"{SVG_NS}rect") is not None  # Paper background, unlike the plotter SVG
+    cli("--style", "standard")
+    names = [p.name for p in (cli.tmp / "posters").iterdir()]
+    assert len(names) == 1 and names[0].startswith("test_test_standard_")
+
+
+def test_invalid_style_rejected(cli):
+    assert exit_code(cli, "--style", "raster") == 2
+
+
 # --- Cache-only ---------------------------------------------------------------
 
 

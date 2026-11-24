@@ -1,5 +1,6 @@
-// map2plotter web UI: step 1 loads a location (downloading the map data once); step 2
-// customizes the plotter SVG with live previews rendered from the cached data, then exports.
+// map2plotter web UI: one workspace. The settings rail loads a place (downloading the map
+// data once), then customizes the plotter SVG with live previews rendered from the cached
+// data, and ends in Export. The sheet fills the rest of the window.
 
 import {
   appendLog, applyValues, clearErrors, formValues, loadSaved, postJson, posterCard, save, showBanner, showErrors,
@@ -9,23 +10,29 @@ import { Zoom } from "./zoom.js";
 
 const $ = (id) => document.getElementById(id);
 
+const app = $("app");
 const locationForm = $("location-form");
 const customizeForm = $("customize-form");
+const customizeFields = $("customize-fields");
+const placeSection = $("place");
 const locationBanner = $("location-banner");
 const customizeBanner = $("customize-banner");
 const loadBtn = $("load");
-const toCustomizeBtn = $("to-customize");
 const loadStatusEl = $("load-status");
 const exportBtn = $("export");
 const exportStatusEl = $("export-status");
 const cancelBtn = $("cancel");
 const jobEl = $("job");
 const jobTitleEl = $("job-title");
+const jobStatusEl = $("job-status");
 const commandEl = $("command");
 const logEl = $("log");
 const resultsEl = $("results");
+const showLogBtn = $("show-log");
 const historyEl = $("history");
 const historyEmptyEl = $("history-empty");
+const postersEl = $("posters");
+const openPostersBtn = $("open-posters");
 const stageEl = $("stage");
 const previewBusy = $("preview-busy");
 const previewState = $("preview-state");
@@ -39,28 +46,35 @@ const serverStatusEl = $("server-status");
 const PREVIEW_DEBOUNCE = 500;  // ms
 const PENS_KEY = "map2plotter-pens-v1";
 const PEN_ELEMENTS = [...LAYERS, ["text", "Text"]];
+const TOOL_KEYS = { m: "move", r: "rect", f: "free", s: "select", h: "pan" };
 const themeColors = new Map();  // theme id -> {key: colour}
 
 const state = {
-  step: "location",
   loaded: null,          // location values of the loaded map, or null
   loadingLocation: null,
   mainJob: null,         // running load or export
   previewJob: null,      // running preview
   previewTimer: null,
   previewPending: false, // a preview was blocked by a load/export and should run afterwards
+  previewBusy: false,    // a preview request or render is in progress
+  previewQueued: false,  // changes arrived during a render: redraw once it finishes
   mainEvents: null,
   previewEvents: null,
   pens: {},              // pen colour per element: {key: "#rrggbb"}
   previewVersion: 0,     // guards against out-of-order inline SVG loads
+  spaceHeld: false,      // Space held down: drags pan
 };
+
+const panning = () => state.spaceHeld || editor?.tool === "pan";
 
 const editor = new Editor({
   overlay: $("overlay"),
   toolbar: $("editor-toolbar"),
   textToggles: $("text-toggles"),
+  isPanning: () => state.spaceHeld,
   onChange: () => {
     renderPens();
+    recolor();
     schedulePreview(0);
   },
 });
@@ -69,7 +83,7 @@ const zoom = new Zoom({
   viewport: $("viewport"),
   stage: stageEl,
   label: $("zoom-level"),
-  panning: () => editor.tool === "pan",
+  panning,
 });
 
 // --- Values ------------------------------------------------------------------
@@ -92,32 +106,38 @@ function sameArea(a, b) {
   return AREA_KEYS.every((k) => String(a?.[k] ?? "") === String(b?.[k] ?? ""));
 }
 
-// --- Steps ------------------------------------------------------------------------
-
-function showStep(step) {
-  state.step = step;
-  for (const panel of document.querySelectorAll(".step-panel")) panel.hidden = panel.dataset.panel !== step;
-  for (const btn of document.querySelectorAll(".step")) {
-    if (btn.dataset.step === step) btn.setAttribute("aria-current", "step");
-    else btn.removeAttribute("aria-current");
-  }
-  document.querySelector('.step[data-step="customize"]').disabled = !state.loaded;
-  toCustomizeBtn.hidden = !state.loaded || !sameArea(state.loaded, locationValues());
-  if (step === "customize") requestAnimationFrame(() => zoom.apply());
+function formatRadius(m) {
+  return m >= 1000 ? `${+(m / 1000).toFixed(1)} km` : `${m} m`;
 }
 
-/** Place and size of the loaded map, shown above the Customize options. */
-function updateSummary() {
+// --- Place and sheet ------------------------------------------------------------
+
+/** Header summary, section meta and enabled state, from what is loaded and what is typed. */
+function updatePlace() {
   const loc = state.loaded;
+  const typed = locationValues();
+  app.dataset.loaded = String(Boolean(loc));
+  customizeFields.disabled = !loc;
+  exportBtn.disabled = !loc || Boolean(state.mainJob);
   $("mode-summary").textContent = loc
-    ? `${loc.city}, ${loc.country} · ${loc.width} × ${loc.height} mm · ${loc.distance} m radius`
-    : "";
+    ? `${loc.city}, ${loc.country}`
+    : "No map loaded";
+  $("mode-summary").dataset.detail = loc ? `${loc.width} × ${loc.height} mm, ${formatRadius(loc.distance)} radius` : "";
+  const standard = customizeForm.elements.style.value === "standard";
+  // The city is already in the top bar
+  $("place-meta").textContent = loc ? `${loc.width} × ${loc.height} mm, ${standard ? "standard SVG" : "plotter"}` : "";
+  loadBtn.textContent = loc && sameArea(loc, typed) ? "Reload map" : "Load map";
+  for (const chip of document.querySelectorAll(".chip[data-size]")) {
+    const size = chip.dataset.size.split("x").map(Number);
+    const typedSize = [Number(typed.width), Number(typed.height)].sort((a, b) => a - b);
+    chip.setAttribute("aria-pressed", String(size[0] === typedSize[0] && size[1] === typedSize[1]));
+  }
+  if (!loc) zoom.setPage(Number(typed.width), Number(typed.height));
 }
 
 function setLoaded(location) {
   state.loaded = location;
-  updateSummary();
-  showStep(state.step);
+  updatePlace();
 }
 
 // --- OpenStreetMap servers ---------------------------------------------------
@@ -159,7 +179,7 @@ async function loadServers() {
 
 async function checkServers() {
   checkServersBtn.disabled = true;
-  checkStatusEl.textContent = "Checking… (up to 15 s)";
+  checkStatusEl.textContent = "Checking, up to 15 s";
   const custom = overpassSelect.value === "custom" ? locationForm.elements.overpass_custom.value.trim() : null;
   try {
     const { res, data } = await postJson("/api/overpass/check", { custom });
@@ -173,16 +193,16 @@ async function checkServers() {
       name.textContent = serverLabels.get(r.url) || hostnameOf(r.url);
       const result = document.createElement("span");
       result.className = r.ok ? "ok" : "bad";
-      result.textContent = r.ok ? `✓ ${r.ms} ms` : `✗ ${r.error}`;
+      result.textContent = r.ok ? `${r.ms} ms` : r.error;
       li.append(name, result);
       const option = [...overpassSelect.options].find((o) => o.value === r.url);
-      if (option) option.textContent = `${serverLabels.get(r.url)} — ${r.ok ? `✓ ${r.ms} ms` : `✗ ${r.error}`}`;
+      if (option) option.textContent = `${serverLabels.get(r.url)} (${r.ok ? `${r.ms} ms` : "not answering"})`;
       return li;
     });
     serverStatusEl.replaceChildren(...items);
     serverStatusEl.hidden = false;
     const okCount = data.filter((r) => r.ok).length;
-    checkStatusEl.textContent = `${okCount} of ${data.length} servers answered · checked ${new Date().toLocaleTimeString()}`;
+    checkStatusEl.textContent = `${okCount} of ${data.length} answered`;
   } catch {
     checkStatusEl.textContent = "Check failed";
   } finally {
@@ -247,7 +267,7 @@ function renderPens() {
   const list = $("pens");
   if (!list.childElementCount) {
     for (const [key, label] of PEN_ELEMENTS) {
-      const row = document.createElement("div");
+      const row = document.createElement("li");
       row.className = "pen";
       row.dataset.key = key;
       const color = document.createElement("input");
@@ -265,11 +285,13 @@ function renderPens() {
       row.append(color, name);
       if (key !== "text") {
         const toggle = document.createElement("label");
-        toggle.className = "inline pen-visible";
+        toggle.className = "switch";
+        toggle.title = `Draw ${label.toLowerCase()}`;
         const box = document.createElement("input");
         box.type = "checkbox";
+        box.setAttribute("aria-label", `Draw ${label.toLowerCase()}`);
         box.addEventListener("change", () => editor.setLayerVisible(key, box.checked));
-        toggle.append(box, " Draw");
+        toggle.append(box);
         row.append(toggle);
       }
       list.append(row);
@@ -285,14 +307,20 @@ function renderPens() {
     }
   }
   const count = penCount();
-  $("pen-count").textContent = `· ${count} pen${count === 1 ? "" : "s"}`;
+  $("pen-count").textContent = `${count} pen${count === 1 ? "" : "s"}`;
 }
 
-/** Apply the pen colours to the inline preview SVG (no re-render needed). */
+/**
+ * Apply pen colours and hidden layers to the inline preview SVG at once. Hiding is instant;
+ * the queued redraw then fills the gaps the hidden layer leaves in the layers below it.
+ */
 function recolor() {
   for (const g of $("preview-svg").querySelectorAll("g[data-key]")) {
     const color = state.pens[g.dataset.key];
-    if (color) g.style.stroke = color;
+    // Standard SVGs fill water and parks; everything else (and every plotter path) is a stroke
+    const fill = g.getAttribute("fill");
+    if (color) g.style[fill && fill !== "none" ? "fill" : "stroke"] = color;
+    g.style.display = editor.layerHidden(g.dataset.key) ? "none" : "";
   }
 }
 
@@ -317,15 +345,23 @@ function setStatusText(el, status, running) {
   el.textContent = { running, succeeded: "Done", failed: "Failed", cancelled: "Cancelled" }[status] ?? "";
 }
 
+function showConsole(open) {
+  jobEl.hidden = !open;
+  showLogBtn.hidden = open || !commandEl.textContent;
+}
+
 function showMainJob(job, title) {
   state.mainJob = job;
-  jobEl.hidden = false;
+  showConsole(true);
   jobTitleEl.textContent = title;
   commandEl.textContent = job.command;
   logEl.textContent = "";
+  logEl.hidden = false;
   resultsEl.replaceChildren();
   cancelBtn.hidden = job.status !== "running";
-  loadBtn.disabled = exportBtn.disabled = job.status === "running";
+  setStatusText(jobStatusEl, job.status, "Running");
+  loadBtn.disabled = job.status === "running";
+  updatePlace();
   if (state.mainEvents) state.mainEvents.close();
   state.mainEvents = follow(job, (line) => appendLog(logEl, line), (summary) => finishMainJob(summary));
 }
@@ -334,35 +370,46 @@ function finishMainJob(job) {
   state.mainJob = null;
   state.mainEvents = null;
   cancelBtn.hidden = true;
-  loadBtn.disabled = exportBtn.disabled = false;
+  loadBtn.disabled = false;
+  setStatusText(jobStatusEl, job.status, "Running");
   if (job.kind === "load") {
-    setStatusText(loadStatusEl, job.status, "Loading…");
+    setStatusText(loadStatusEl, job.status, "Loading");
     if (job.status === "succeeded") {
       setLoaded(state.loadingLocation);
+      placeSection.open = false;
       pensFromTheme(customizeForm.elements.theme.value);
       showPreview(job.preview);
-      zoom.fit();
-      refreshLayout().then(() => showStep("customize"));
+      refreshLayout().then(() => zoom.fit());
+      showConsole(false);
     }
   } else {
-    setStatusText(exportStatusEl, job.status, "Exporting…");
+    setStatusText(exportStatusEl, job.status, "Exporting");
+    if (job.status === "succeeded") {
+      jobTitleEl.textContent = job.files.length === 1 ? "Exported 1 SVG" : `Exported ${job.files.length} SVGs`;
+      logEl.hidden = true;
+    }
     resultsEl.replaceChildren(...job.files.map((name) => posterCard({ name })));
     loadHistory();
   }
+  updatePlace();
   if (state.previewPending && state.loaded) schedulePreview(0);
 }
 
-// --- Step 1: load --------------------------------------------------------------
+// --- Load ------------------------------------------------------------------------
 
 async function loadMap(e) {
   e?.preventDefault();
   clearErrors(locationForm, locationBanner);
   const values = locationValues();
   if (state.loaded && !sameArea(state.loaded, values) && !editor.isEmpty()) {
-    if (!confirm("Loading a different location or size clears your edits. Continue?")) return;
+    if (!confirm("Loading a different place or sheet size clears your edits. Continue?")) return;
   }
   save(values);
-  const { res, data } = await postJson("/api/load", { ...values, theme: customizeForm.elements.theme.value });
+  const { res, data } = await postJson("/api/load", {
+    ...values,
+    theme: customizeForm.elements.theme.value,
+    style: customizeForm.elements.style.value,
+  });
   if (res.status === 422) {
     showErrors(locationForm, locationBanner, data?.errors || {});
     return;
@@ -373,13 +420,11 @@ async function loadMap(e) {
   }
   if (!state.loaded || !sameArea(state.loaded, values)) editor.clear();
   state.loadingLocation = values;
-  state.loaded = null;
-  showStep("location");
-  setStatusText(loadStatusEl, "running", "Loading…");
-  showMainJob(data, "Loading map data");
+  setStatusText(loadStatusEl, "running", "Loading");
+  showMainJob(data, `Loading ${values.city}`);
 }
 
-// --- Step 2: previews ----------------------------------------------------------
+// --- Previews ----------------------------------------------------------------------
 
 function showPreview(preview) {
   if (!preview) return;
@@ -396,7 +441,10 @@ function showPreview(preview) {
   });
   stageEl.classList.remove("outdated");
   previewState.classList.remove("error");
-  previewState.textContent = "The actual pen paths of the SVG, sharp at any zoom";
+  previewState.textContent = state.loaded
+    ? `${state.loaded.width} × ${state.loaded.height} mm, ` +
+      (customizeForm.elements.style.value === "standard" ? "the standard SVG as exported" : "the exact pen paths of the export")
+    : "";
 }
 
 function previewError(message) {
@@ -405,34 +453,71 @@ function previewError(message) {
   previewState.textContent = `Preview not updated: ${message}`;
 }
 
-function setPreviewBusy(busy) {
+// One redraw runs at a time. Changes made meanwhile are collected into a single
+// follow-up redraw, instead of restarting the running one on every click.
+
+function updatePreviewBusy() {
+  const waiting = Boolean(state.previewTimer);
+  const running = state.previewBusy;
+  const busy = waiting || running;
   previewBusy.hidden = !busy;
+  stageEl.classList.toggle("redrawing", busy);
+  if (!busy) return;
+  $("busy-title").textContent = running ? "Redrawing preview" : "Changes waiting";
+  $("busy-detail").textContent = running && state.previewQueued
+    ? "Your newer changes follow right after"
+    : running ? "Keep editing; changes are queued" : "Redrawing in a moment";
+}
+
+function setPreviewBusy(busy) {
+  state.previewBusy = busy;
+  updatePreviewBusy();
 }
 
 function schedulePreview(delay = PREVIEW_DEBOUNCE) {
   if (!state.loaded) return;
   clearTimeout(state.previewTimer);
-  state.previewTimer = setTimeout(requestPreview, delay);
-  setPreviewBusy(true);
+  if (state.previewBusy) {
+    // A redraw is running: remember the change, it starts when that one finishes
+    state.previewTimer = null;
+    state.previewQueued = true;
+    updatePreviewBusy();
+    return;
+  }
+  state.previewTimer = setTimeout(() => {
+    state.previewTimer = null;
+    requestPreview();
+  }, delay);
+  updatePreviewBusy();
 }
 
 async function requestPreview() {
+  if (state.previewBusy) {
+    state.previewQueued = true;
+    updatePreviewBusy();
+    return;
+  }
+  state.previewQueued = false;
+  setPreviewBusy(true);
   clearErrors(customizeForm, customizeBanner);
   const { res, data } = await postJson("/api/preview", customizeValues());
   if (res.status === 422) {
     setPreviewBusy(false);
     const errors = data?.errors || {};
     showErrors(customizeForm, customizeBanner, errors);
-    previewError(Object.values(errors).join(" · ") || "invalid settings");
+    previewError(Object.values(errors).join("; ") || "invalid settings");
+    runQueuedPreview();
     return;
   }
   if (res.status === 409 && state.mainJob) {
+    setPreviewBusy(false);
     state.previewPending = true;  // runs again after the load/export
     return;
   }
   if (!res.ok) {
     setPreviewBusy(false);
     previewError(data?.detail || `request failed (${res.status})`);
+    runQueuedPreview();
     return;
   }
   state.previewPending = false;
@@ -441,6 +526,13 @@ async function requestPreview() {
   const lines = [];
   if (state.previewEvents) state.previewEvents.close();
   state.previewEvents = follow(job, (line) => lines.push(line), (summary) => finishPreview(summary, lines));
+}
+
+function runQueuedPreview() {
+  if (state.previewQueued && state.loaded) {
+    state.previewQueued = false;
+    requestPreview();
+  }
 }
 
 function finishPreview(job, lines) {
@@ -452,23 +544,21 @@ function finishPreview(job, lines) {
     previewLog.hidden = true;
     showPreview(job.preview);
   } else if (job.status === "failed") {
-    previewError("the render failed, see the output below. Showing the last good preview.");
+    previewError("the redraw failed. Showing the last good preview; output below.");
     previewLog.textContent = lines.join("\n");
     previewLog.hidden = false;
     if (job.not_cached) offerReload();
   }
+  runQueuedPreview();
 }
 
 function offerReload() {
-  customizeBanner.replaceChildren("The map data for this location is no longer cached. ");
+  customizeBanner.replaceChildren("The map data for this place is no longer cached. ");
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.className = "secondary small";
-  btn.textContent = "Reload location";
-  btn.addEventListener("click", () => {
-    showStep("location");
-    loadMap();
-  });
+  btn.className = "quiet small";
+  btn.textContent = "Reload map";
+  btn.addEventListener("click", () => loadMap());
   customizeBanner.append(btn);
   customizeBanner.hidden = false;
 }
@@ -484,7 +574,7 @@ async function refreshLayout() {
     country_label: values.country_label,
   });
   if (res.ok) {
-    zoom.setAspect(data.width / data.height);
+    zoom.setPage(data.width, data.height);
     editor.setPage(data.width, data.height, data.boxes);
   }
 }
@@ -516,9 +606,10 @@ async function exportPoster() {
     return;
   }
   clearTimeout(state.previewTimer);
-  setPreviewBusy(false);
-  setStatusText(exportStatusEl, "running", "Exporting…");
-  showMainJob(data, "Export");
+  state.previewTimer = null;
+  updatePreviewBusy();
+  setStatusText(exportStatusEl, "running", "Exporting");
+  showMainJob(data, "Exporting");
 }
 
 async function cancelJob() {
@@ -531,13 +622,20 @@ async function cancelJob() {
   }
 }
 
-// --- History -----------------------------------------------------------------------
+// --- Exported posters ---------------------------------------------------------------
 
 async function loadHistory() {
   const res = await fetch("/api/posters");
   const posters = await res.json();
   historyEl.replaceChildren(...posters.map(posterCard));
   historyEmptyEl.hidden = posters.length > 0;
+  $("poster-count").textContent = posters.length ? String(posters.length) : "";
+}
+
+function showPosters(open) {
+  postersEl.hidden = !open;
+  openPostersBtn.setAttribute("aria-expanded", String(open));
+  if (open) $("close-posters").focus();
 }
 
 // --- Start-up ------------------------------------------------------------------------
@@ -546,6 +644,7 @@ async function restore() {
   const session = await (await fetch("/api/session")).json();
   if (session.loaded) {
     setLoaded(session.location);
+    placeSection.open = false;
     const saved = loadSavedPens();
     if (saved) {
       state.pens = saved;
@@ -555,39 +654,99 @@ async function restore() {
     }
     showPreview(session.preview);
     await refreshLayout();
-    showStep("customize");
   } else {
-    showStep("location");
+    updatePlace();
   }
   const job = await (await fetch("/api/jobs/current")).json();
   if (job && job.status === "running" && job.kind !== "preview") {
     if (job.kind === "load") state.loadingLocation = locationValues();
-    showMainJob(job, job.kind === "load" ? "Loading map data" : "Export");
+    showMainJob(job, job.kind === "load" ? "Loading map data" : "Exporting");
   }
 }
 
+function typing() {
+  const el = document.activeElement;
+  return ["INPUT", "SELECT", "TEXTAREA"].includes(el?.tagName) && el.type !== "checkbox";
+}
+
 function keyDown(e) {
-  if (state.step !== "customize") return;
-  if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === "+" || e.key === "=") zoom.in();
+  if (e.key === "Escape" && !postersEl.hidden) {
+    showPosters(false);
+    openPostersBtn.focus();
+    return;
+  }
+  if (typing() || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === " " && document.activeElement?.tagName !== "BUTTON") {
+    if (!state.spaceHeld) {
+      state.spaceHeld = true;
+      $("viewport").classList.add("space-pan");
+    }
+    e.preventDefault();
+    return;
+  }
+  if (!state.loaded) return;
+  const tool = TOOL_KEYS[e.key.toLowerCase()];
+  if (tool) editor.setTool(tool);
+  else if (e.key === "+" || e.key === "=") zoom.in();
   else if (e.key === "-") zoom.out();
   else if (e.key === "0") zoom.fit();
 }
 
+function keyUp(e) {
+  if (e.key === " ") {
+    state.spaceHeld = false;
+    $("viewport").classList.remove("space-pan");
+  }
+}
+
 locationForm.addEventListener("submit", loadMap);
+locationForm.addEventListener("input", updatePlace);
 locationForm.addEventListener("change", () => {
   updateCustomServerVisibility();
   save(locationValues());
-  showStep(state.step);
+  updatePlace();
+});
+for (const chip of document.querySelectorAll(".chip[data-size]")) {
+  chip.addEventListener("click", () => {
+    // Keep the current orientation: landscape stays landscape
+    const [short, long] = chip.dataset.size.split("x");
+    const { width, height } = locationForm.elements;
+    const landscape = Number(width.value) > Number(height.value);
+    [width.value, height.value] = landscape ? [long, short] : [short, long];
+    save(locationValues());
+    updatePlace();
+  });
+}
+$("swap-size").addEventListener("click", () => {
+  const { width, height } = locationForm.elements;
+  [width.value, height.value] = [height.value, width.value];
+  save(locationValues());
+  updatePlace();
 });
 customizeForm.addEventListener("change", customizeChanged);
 customizeForm.addEventListener("submit", (e) => e.preventDefault());
-toCustomizeBtn.addEventListener("click", () => showStep("customize"));
-$("back").addEventListener("click", () => showStep("location"));
-$("change-location").addEventListener("click", () => showStep("location"));
-for (const btn of document.querySelectorAll(".step")) {
-  btn.addEventListener("click", () => showStep(btn.dataset.step));
+// The footer options live outside the form element, so their change does not bubble to the form.
+// The style changes the preview too; "one SVG per theme" is export-only.
+const STYLE_HINTS = {
+  plotter: "Pen strokes with hatched fills, ready for the plotter.",
+  standard: "Filled water and parks, roads at their real width, for screens and printing.",
+};
+function updateStyleHint() {
+  const style = customizeForm.elements.style.value;
+  // Hatching and spacing only exist for pen paths; their values are kept for switching back
+  for (const el of customizeForm.querySelectorAll("[data-plotter-only]")) el.disabled = style === "standard";
+  $("fills-note").hidden = style !== "standard";
+  $("style-hint").textContent = STYLE_HINTS[style] || "";
+  exportBtn.textContent = style === "standard" ? "Export standard SVG" : "Export SVG";
+}
+customizeForm.elements.all_themes.addEventListener("change", () => save(formValues(customizeForm)));
+for (const radio of customizeForm.elements.style) {
+  radio.addEventListener("change", () => {
+    save(formValues(customizeForm));
+    updateStyleHint();
+    updatePlace();
+    if (state.loaded) schedulePreview(0);
+  });
 }
 $("pen-theme").addEventListener("change", (e) => {
   if (e.target.value) pensFromTheme(e.target.value);
@@ -603,12 +762,23 @@ $("zoom-in").addEventListener("click", () => zoom.in());
 $("zoom-out").addEventListener("click", () => zoom.out());
 $("zoom-fit").addEventListener("click", () => zoom.fit());
 document.addEventListener("keydown", keyDown);
+document.addEventListener("keyup", keyUp);
+window.addEventListener("blur", () => keyUp({ key: " " }));
 exportBtn.addEventListener("click", exportPoster);
 cancelBtn.addEventListener("click", cancelJob);
 checkServersBtn.addEventListener("click", checkServers);
+$("close-job").addEventListener("click", () => showConsole(false));
+showLogBtn.addEventListener("click", () => showConsole(true));
+openPostersBtn.addEventListener("click", () => showPosters(postersEl.hidden));
+$("close-posters").addEventListener("click", () => {
+  showPosters(false);
+  openPostersBtn.focus();
+});
 $("copy").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(commandEl.textContent);
+    $("copy").textContent = "Copied";
+    setTimeout(() => { $("copy").textContent = "Copy command"; }, 1500);
   } catch {
     // Clipboard unavailable: the command stays selectable
   }
@@ -617,7 +787,8 @@ $("copy").addEventListener("click", async () => {
 const saved = loadSaved();
 applyValues(locationForm, saved);
 applyValues(customizeForm, saved);
+updateStyleHint();
 updateCustomServerVisibility();
-updateSummary();
+updatePlace();
 Promise.all([loadThemes(), loadServers()]).then(restore);
 loadHistory();

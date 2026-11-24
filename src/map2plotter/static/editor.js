@@ -8,7 +8,8 @@ export const TEXT_KEYS = [
   ["city", "City"],
   ["country", "Country"],
   ["coords", "Coordinates"],
-  ["divider", "Divider"],
+  ["divider", "Divider line"],
+  ["attribution", "OpenStreetMap credit"],
 ];
 
 export const LAYERS = [
@@ -44,9 +45,11 @@ export class Editor {
    * @param {HTMLElement} opts.toolbar
    * @param {HTMLElement} opts.textToggles
    * @param {function} opts.onChange  called with the edit list after every committed change
+   * @param {function} [opts.isPanning]  returns true while a drag should pan instead of edit
    */
-  constructor({ overlay, toolbar, textToggles, onChange }) {
+  constructor({ overlay, toolbar, textToggles, onChange, isPanning = () => false }) {
     this.overlay = overlay;
+    this.isPanning = isPanning;
     this.toolbar = toolbar;
     this.onChange = onChange;
     this.width = 300;
@@ -92,7 +95,7 @@ export class Editor {
     const inputs = {};
     for (const [key, label] of items) {
       const wrap = document.createElement("label");
-      wrap.className = "inline";
+      wrap.className = "check";
       const input = document.createElement("input");
       input.type = "checkbox";
       input.checked = true;
@@ -210,7 +213,7 @@ export class Editor {
   }
 
   pointerDown(e) {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || this.isPanning()) return;
     const p = this.toPage(e);
     const target = e.target;
     if (this.tool === "move" && target.dataset.textKey) {

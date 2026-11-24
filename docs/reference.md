@@ -83,6 +83,7 @@ Every run writes one SVG to `posters/<city>_<theme>_<timestamp>.svg` (or one per
 | `--water-fill` / `--parks-fill` | | `hatch` (parallel lines) or `concentric` (contours following the shape) | hatch |
 | `--water-spacing` / `--parks-spacing` | | Fill line spacing for that area type, in mm (≥ pen width) | `--hatch-spacing` |
 | `--water-outline` | | Also stroke the shoreline of water areas | off |
+| `--style` | | `plotter` (pen paths, hatched fills) or `standard` (an ordinary SVG with filled water and parks and roads at their real width, for screens and printing; the fill options do not apply) | `plotter` |
 | `--display-city` / `--display-country` | `-dc` / `-dC` | Text on the poster instead of the city/country name | |
 | `--country-label` | | Override the country line | |
 | `--edits` | | Apply an [edit list](#edit-lists) | |

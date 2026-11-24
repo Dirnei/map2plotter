@@ -65,7 +65,7 @@ class LocationConfig(BaseModel):
     country: str = ""
     latitude: Optional[str] = None
     longitude: Optional[str] = None
-    distance: int = 18000
+    distance: int = 6000
     width: float = 300  # mm
     height: float = 400  # mm
     overpass_url: str = overpass.AUTO
@@ -96,6 +96,7 @@ class CustomizeConfig(BaseModel):
     water_spacing: Optional[float] = None
     parks_spacing: Optional[float] = None
     water_outline: bool = False
+    style: Literal["plotter", "standard"] = "plotter"
     colors: Optional[dict] = None  # {pen colour key: '#rrggbb'} overrides
     edits: Optional[dict] = None
 
@@ -209,7 +210,7 @@ def validate_customize(data):
     if not config.all_themes and config.theme not in {t["id"] for t in get_themes()}:
         errors["theme"] = f"Theme '{config.theme}' not found"
 
-    if "pen_width" not in errors:
+    if "pen_width" not in errors and config.style == "plotter":  # Standard SVGs have no fill lines
         for name, label in (
             ("hatch_spacing", "Hatch spacing"), ("water_spacing", "Water spacing"), ("parks_spacing", "Parks spacing"),
         ):
@@ -291,6 +292,8 @@ def customize_args(c, all_themes=None):
         if value:
             args += _opt(flag, value)
     args += ["--pen-width", _num(c.pen_width)]
+    if c.style != "plotter":
+        return args + ["--style", c.style]  # Fill and spacing options only apply to pen paths
     for flag, value in (
         ("--hatch-spacing", c.hatch_spacing),
         ("--water-spacing", c.water_spacing),
@@ -614,11 +617,16 @@ async def load(request: Request):
     theme = data.get("theme") or "terracotta"
     if theme not in {t["id"] for t in get_themes()}:
         errors["theme"] = f"Theme '{theme}' not found"
+    style = data.get("style") or "plotter"
+    if style not in ("plotter", "standard"):
+        errors["style"] = f"Unknown style '{style}'"
     if errors:
         return _invalid(errors)
 
     rendered = SESSION.dir / "rendering.svg"
     args = location_args(loc) + _opt("--theme", theme) + ["--output", str(rendered)]
+    if style != "plotter":
+        args += ["--style", style]
 
     def loaded():
         SESSION.location, SESSION.loaded = loc, True

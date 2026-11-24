@@ -4,218 +4,306 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>map2plotter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Barlow:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header>
-    <h1>map2plotter</h1>
-    <p>Load a location, customize the poster on a live preview, then export it.</p>
-    <ol class="steps" aria-label="Steps">
-      <li><button type="button" class="step" data-step="location" aria-current="step">1 · Location</button></li>
-      <li><button type="button" class="step" data-step="customize" disabled>2 · Customize</button></li>
-    </ol>
+<div class="app" id="app" data-loaded="false">
+
+  <header class="topbar">
+    <a class="brand" href="/">map2plotter</a>
+    <p class="sheet" id="mode-summary">No map loaded</p>
+    <div class="topbar-actions">
+      <button type="button" id="show-log" class="quiet" hidden>Log</button>
+      <button type="button" id="open-posters" class="quiet" aria-expanded="false" aria-controls="posters">
+        Exported posters <span id="poster-count" class="count"></span>
+      </button>
+    </div>
   </header>
 
-  <main>
-    <!-- Step 1: Location -->
-    <form id="location-form" class="step-panel" data-panel="location" novalidate>
-      <fieldset>
-        <legend>Location</legend>
-        <div class="grid">
-          <label>City *<input name="city" required placeholder="Paris"></label>
-          <label>Country *<input name="country" required placeholder="France"></label>
-          <label>Latitude<input name="latitude" placeholder="optional, e.g. 48.8566"></label>
-          <label>Longitude<input name="longitude" placeholder="optional, e.g. 2.3522"></label>
-          <label>Distance (m)<input name="distance" type="number" min="1" step="1" value="18000"></label>
-        </div>
-        <p class="hint">4000–6000 m: small/dense cities · 8000–12000 m: downtown · 15000–20000 m: full metro</p>
-      </fieldset>
+  <!-- Settings rail: read top to bottom, ends in Export -->
+  <aside class="rail" aria-label="Settings">
+    <div class="rail-scroll">
 
-      <fieldset>
-        <legend>Poster size</legend>
-        <div class="grid">
-          <label>Width (mm)<input name="width" type="number" min="1" step="1" value="300"></label>
-          <label>Height (mm)<input name="height" type="number" min="1" step="1" value="400"></label>
-        </div>
-        <p class="hint">Any size. The SVG is drawn in real millimetres, stroke-only, one layer per pen colour.</p>
-      </fieldset>
-
-      <fieldset>
-        <legend>Map data</legend>
-        <div class="grid">
-          <label>OpenStreetMap server
-            <select name="overpass_url" id="overpass-select">
-              <option value="auto">Automatic (with fallback)</option>
-            </select>
-          </label>
-          <label id="overpass-custom-label" hidden>Custom server URL
-            <input name="overpass_custom" placeholder="https://example.org/api/interpreter">
-          </label>
-        </div>
-        <div class="actions tight">
-          <button type="button" id="check-servers" class="secondary small">Check servers</button>
-          <span id="check-status" class="hint"></span>
-        </div>
-        <ul id="server-status" class="server-status" hidden></ul>
-      </fieldset>
-
-      <div class="actions">
-        <button type="submit" id="load">Load map</button>
-        <button type="button" id="to-customize" class="secondary" hidden>Continue to customize</button>
-        <span id="load-status" class="status"></span>
-      </div>
-      <p id="location-banner" class="banner" hidden></p>
-    </form>
-
-    <!-- Step 2: Customize -->
-    <section id="customize" class="step-panel" data-panel="customize" hidden>
-      <div class="mode-bar" id="mode-bar">
-        <span id="mode-summary"></span>
-        <button type="button" id="change-location" class="secondary small">Change</button>
-      </div>
-
-      <div class="customize-layout">
-        <form id="customize-form" novalidate>
-          <fieldset>
-            <legend>Pens <span id="pen-count" class="pen-count"></span></legend>
-            <input type="hidden" name="theme" value="terracotta">
-            <p class="hint top">Pick a pen colour per element. Elements with the same colour share a pen and a layer in the SVG. Colour changes show at once, without re-rendering.</p>
-            <div class="pen-presets">
-              <label>Start from theme
-                <select id="pen-theme"><option value="">Choose…</option></select>
+      <form id="location-form" novalidate>
+        <details class="section" id="place" open>
+          <summary>
+            <span class="section-title">Place and sheet</span>
+            <span class="section-meta" id="place-meta"></span>
+          </summary>
+          <div class="section-body">
+            <!-- Belongs to the customize form: switching mode redraws, it never reloads map data -->
+            <div class="mode-field" role="radiogroup" aria-labelledby="mode-label" aria-describedby="style-hint">
+              <span id="mode-label" class="field-label">Mode</span>
+              <div class="segmented">
+                <label><input type="radio" name="style" value="plotter" form="customize-form" checked><span>Plotter</span></label>
+                <label><input type="radio" name="style" value="standard" form="customize-form"><span>Standard SVG</span></label>
+              </div>
+              <p id="style-hint" class="hint">Pen strokes with hatched fills, ready for the plotter.</p>
+            </div>
+            <div class="row">
+              <label>City<input name="city" required placeholder="Paris" autocomplete="off"></label>
+              <label>Country<input name="country" required placeholder="France" autocomplete="off"></label>
+            </div>
+            <label>Map radius
+              <span class="unit-input"><input name="distance" type="number" min="1" step="1" value="6000"><span>m</span></span>
+            </label>
+            <p class="hint">About 5 km for a small town, 10 km for a city centre, 18 km for a whole metro area.</p>
+            <div class="row sheet-size">
+              <label>Sheet width
+                <span class="unit-input"><input name="width" type="number" min="1" step="1" value="300"><span>mm</span></span>
               </label>
-              <button type="button" id="single-pen" class="secondary small">Single pen (black)</button>
+              <button type="button" id="swap-size" class="icon" title="Swap width and height (portrait / landscape)" aria-label="Swap width and height">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7h13m0 0-3-3m3 3-3 3M17 13H4m0 0 3-3m-3 3 3 3"/></svg>
+              </button>
+              <label>Sheet height
+                <span class="unit-input"><input name="height" type="number" min="1" step="1" value="400"><span>mm</span></span>
+              </label>
             </div>
-            <div id="pens" class="pens"></div>
-            <p class="error" data-error-for="colors"></p>
-            <p class="error" data-error-for="theme"></p>
-          </fieldset>
+            <div class="paper-sizes" role="group" aria-label="Common sheet sizes">
+              <button type="button" class="chip" data-size="210x297">A4</button>
+              <button type="button" class="chip" data-size="297x420">A3</button>
+              <button type="button" class="chip" data-size="420x594">A2</button>
+              <button type="button" class="chip" data-size="300x400">30 × 40</button>
+              <button type="button" class="chip" data-size="500x700">50 × 70</button>
+            </div>
 
-          <fieldset>
-            <legend>Labels</legend>
-            <div class="grid">
-              <label>Display city<input name="display_city" placeholder="e.g. Wien"></label>
-              <label>Display country<input name="display_country" placeholder="e.g. Österreich"></label>
-              <label>Country label<input name="country_label" placeholder="override country text"></label>
-            </div>
-            <p class="hint">Text uses a single-line pen font. Accents are simplified, and scripts it cannot draw (e.g. CJK) are skipped.</p>
-          </fieldset>
-
-          <fieldset id="plotter-options">
-            <legend>Pen &amp; fills</legend>
-            <div class="grid">
-              <label>Pen width (mm)<input name="pen_width" type="number" min="0.01" step="0.05" value="0.3"></label>
-              <label>Hatch spacing (mm)<input name="hatch_spacing" type="number" min="0.01" step="0.1" placeholder="pen width"></label>
-            </div>
-            <div class="grid fills">
-              <label>Water fill
-                <select name="water_fill">
-                  <option value="hatch" selected>Hatch</option>
-                  <option value="concentric">Concentric</option>
+            <details class="more">
+              <summary>Exact centre and map server</summary>
+              <div class="row">
+                <label>Latitude<input name="latitude" placeholder="48.8566" autocomplete="off"></label>
+                <label>Longitude<input name="longitude" placeholder="2.3522" autocomplete="off"></label>
+              </div>
+              <p class="hint">Leave empty to centre on the city.</p>
+              <label>OpenStreetMap server
+                <select name="overpass_url" id="overpass-select">
+                  <option value="auto">Automatic (with fallback)</option>
                 </select>
               </label>
-              <label>Water spacing (mm)<input name="water_spacing" type="number" min="0.01" step="0.1" placeholder="hatch spacing"></label>
-              <label>Parks fill
-                <select name="parks_fill">
-                  <option value="hatch" selected>Hatch</option>
-                  <option value="concentric">Concentric</option>
-                </select>
+              <label id="overpass-custom-label" hidden>Custom server URL
+                <input name="overpass_custom" placeholder="https://example.org/api/interpreter">
               </label>
-              <label>Parks spacing (mm)<input name="parks_spacing" type="number" min="0.01" step="0.1" placeholder="hatch spacing"></label>
-            </div>
-            <label class="inline"><input name="water_outline" type="checkbox"> Outline water</label>
-          </fieldset>
-
-          <fieldset>
-            <legend>Export</legend>
-            <label class="inline"><input name="all_themes" type="checkbox"> Export one SVG per theme</label>
-            <div class="actions tight">
-              <button type="button" id="back" class="secondary">Back to location</button>
-              <button type="button" id="export">Export poster</button>
-              <span id="export-status" class="status"></span>
-            </div>
-          </fieldset>
-          <p id="customize-banner" class="banner" hidden></p>
-        </form>
-
-        <div class="preview-panel">
-          <div class="toolbar" id="editor-toolbar" role="toolbar" aria-label="Editor">
-            <div class="tool-group" role="radiogroup" aria-label="Tool">
-              <button type="button" class="tool" data-tool="move" aria-pressed="true" title="Drag text lines">Move text</button>
-              <button type="button" class="tool" data-tool="rect" aria-pressed="false" title="Drag a rectangle to erase">Erase ▭</button>
-              <button type="button" class="tool" data-tool="free" aria-pressed="false" title="Draw a shape to erase">Erase ✎</button>
-              <button type="button" class="tool" data-tool="select" aria-pressed="false" title="Select an erased region">Select</button>
-              <button type="button" class="tool" data-tool="pan" aria-pressed="false" title="Drag to pan (or use the middle mouse button)">Pan ✋</button>
-            </div>
-            <div class="tool-group">
-              <button type="button" id="delete-region" class="secondary small" disabled>Delete region</button>
-              <button type="button" id="undo" class="secondary small" disabled title="Undo (Ctrl+Z)">Undo</button>
-              <button type="button" id="redo" class="secondary small" disabled title="Redo (Ctrl+Y)">Redo</button>
-              <button type="button" id="reset-edits" class="secondary small" disabled>Reset edits</button>
-            </div>
-          </div>
-
-          <div class="zoom-bar" aria-label="Zoom">
-            <button type="button" id="zoom-out" class="secondary small" title="Zoom out (-)">−</button>
-            <span id="zoom-level" class="zoom-level">100%</span>
-            <button type="button" id="zoom-in" class="secondary small" title="Zoom in (+)">+</button>
-            <button type="button" id="zoom-fit" class="secondary small" title="Fit (0)">Fit</button>
-            <span class="hint">Ctrl + scroll to zoom · middle mouse or Pan to move</span>
-          </div>
-
-          <div class="viewport-wrap">
-            <div id="viewport" class="viewport">
-              <div id="stage" class="stage">
-                <div id="preview-svg" class="preview-svg" hidden></div>
-                <svg id="overlay" class="overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+              <div class="inline-actions">
+                <button type="button" id="check-servers" class="quiet small">Check servers</button>
+                <span id="check-status" class="hint"></span>
               </div>
-            </div>
-            <div id="preview-busy" class="busy" hidden><span>Rendering…</span></div>
-          </div>
-          <p id="preview-state" class="preview-state"></p>
-          <pre id="preview-log" class="preview-log" hidden></pre>
+              <ul id="server-status" class="server-status" hidden></ul>
+            </details>
 
-          <details class="visibility" open>
-            <summary>Show / hide</summary>
-            <div class="toggles">
-              <div>
-                <h3>Text</h3>
-                <div id="text-toggles"></div>
+            <div class="inline-actions">
+              <button type="submit" id="load">Load map</button>
+              <span id="load-status" class="status"></span>
+            </div>
+            <p id="location-banner" class="banner" hidden></p>
+          </div>
+        </details>
+      </form>
+
+      <form id="customize-form" novalidate>
+        <input type="hidden" name="theme" value="terracotta">
+        <fieldset id="customize-fields" disabled>
+
+          <details class="section" open>
+            <summary>
+              <span class="section-title">Layers</span>
+              <span class="section-meta" id="pen-count"></span>
+            </summary>
+            <div class="section-body">
+              <p class="hint flush">Elements with the same colour are drawn with one pen, on one layer.</p>
+              <div class="pen-presets">
+                <label class="grow">Colours from theme
+                  <select id="pen-theme"><option value="">Choose a theme</option></select>
+                </label>
+                <button type="button" id="single-pen" class="quiet small">All black</button>
               </div>
+              <ul id="pens" class="pens"></ul>
+              <p class="error" data-error-for="colors"></p>
+              <p class="error" data-error-for="theme"></p>
             </div>
           </details>
+
+          <details class="section" open>
+            <summary><span class="section-title">Text</span></summary>
+            <div class="section-body">
+              <div id="text-toggles" class="text-toggles" aria-label="Text lines to draw"></div>
+              <p class="hint flush">You can leave the OpenStreetMap credit off a plot you keep for yourself. Keep it on any plot you show, sell or share.</p>
+              <label>City name<input name="display_city" placeholder="As loaded" autocomplete="off"></label>
+              <div class="row">
+                <label>Country name<input name="display_country" placeholder="As loaded" autocomplete="off"></label>
+                <label>Country line<input name="country_label" placeholder="Same as name" autocomplete="off"></label>
+              </div>
+              <p class="hint">Drawn with a single-stroke pen font. Accents are simplified; scripts it can't draw, such as CJK, are left out. Drag a line on the sheet to move it.</p>
+            </div>
+          </details>
+
+          <details class="section" id="plotter-options">
+            <summary><span class="section-title">Lines and fills</span></summary>
+            <div class="section-body">
+              <div class="row">
+                <label>Pen width
+                  <span class="unit-input"><input name="pen_width" type="number" min="0.01" step="0.05" value="0.3"><span>mm</span></span>
+                </label>
+                <label>Hatch spacing
+                  <span class="unit-input"><input name="hatch_spacing" data-plotter-only type="number" min="0.01" step="0.1" placeholder="= pen"><span>mm</span></span>
+                </label>
+              </div>
+              <div class="row">
+                <label>Water fill
+                  <select name="water_fill" data-plotter-only>
+                    <option value="hatch" selected>Hatch</option>
+                    <option value="concentric">Concentric</option>
+                  </select>
+                </label>
+                <label>Water spacing
+                  <span class="unit-input"><input name="water_spacing" data-plotter-only type="number" min="0.01" step="0.1" placeholder="= hatch"><span>mm</span></span>
+                </label>
+              </div>
+              <div class="row">
+                <label>Park fill
+                  <select name="parks_fill" data-plotter-only>
+                    <option value="hatch" selected>Hatch</option>
+                    <option value="concentric">Concentric</option>
+                  </select>
+                </label>
+                <label>Park spacing
+                  <span class="unit-input"><input name="parks_spacing" data-plotter-only type="number" min="0.01" step="0.1" placeholder="= hatch"><span>mm</span></span>
+                </label>
+              </div>
+              <label class="check"><input name="water_outline" type="checkbox" data-plotter-only> Outline water</label>
+              <p id="fills-note" class="hint" hidden>Standard SVG fills areas solid, so hatching and spacing don't apply. Pen width still sets the text lines.</p>
+            </div>
+          </details>
+
+          <p id="customize-banner" class="banner" hidden></p>
+        </fieldset>
+      </form>
+    </div>
+
+    <div class="rail-foot">
+      <label class="check"><input name="all_themes" type="checkbox" form="customize-form"> One SVG per theme</label>
+      <div class="inline-actions">
+        <button type="button" id="export" class="wide" disabled>Export SVG</button>
+      </div>
+      <span id="export-status" class="status"></span>
+    </div>
+  </aside>
+
+  <!-- Workspace: the sheet on a cutting mat -->
+  <main class="workspace">
+    <div class="toolbar" id="editor-toolbar" role="toolbar" aria-label="Editor">
+      <div class="tool-group" role="radiogroup" aria-label="Tool">
+        <button type="button" class="tool" data-tool="move" aria-pressed="true" title="Move text (M)">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v16M2 10h16M10 2 7.5 4.5M10 2l2.5 2.5M10 18l-2.5-2.5M10 18l2.5-2.5M2 10l2.5-2.5M2 10l2.5 2.5M18 10l-2.5-2.5M18 10l-2.5 2.5"/></svg>
+          <span>Move text</span>
+        </button>
+        <button type="button" class="tool" data-tool="rect" aria-pressed="false" title="Erase a rectangle (R)">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="5" width="14" height="10" stroke-dasharray="2.5 2"/></svg>
+          <span>Erase box</span>
+        </button>
+        <button type="button" class="tool" data-tool="free" aria-pressed="false" title="Erase a drawn shape (F)">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 13c-1-4 3-9 7-8s6 5 3 8-7 4-10 0z" stroke-dasharray="2.5 2"/></svg>
+          <span>Erase shape</span>
+        </button>
+        <button type="button" class="tool" data-tool="select" aria-pressed="false" title="Select an erased area (S)">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3l10 7-4.5 1 2.5 5-2 1-2.5-5L5 15z"/></svg>
+          <span>Select</span>
+        </button>
+        <button type="button" class="tool" data-tool="pan" aria-pressed="false" title="Pan (H, or hold Space)">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 10V4.5a1.2 1.2 0 0 1 2.4 0V9m0-5.5a1.2 1.2 0 0 1 2.4 0V9m0-4a1.2 1.2 0 0 1 2.4 0V10m0-3a1.2 1.2 0 0 1 2.4 0v5c0 3.3-2.4 6-6 6-2.6 0-3.8-1.2-5-3L3.6 12a1.2 1.2 0 0 1 1.9-1.4L7 12"/></svg>
+          <span>Pan</span>
+        </button>
+      </div>
+      <div class="tool-group">
+        <button type="button" id="delete-region" class="icon" disabled title="Delete selected area (Del)" aria-label="Delete selected area">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M6 6l1 11h6l1-11"/></svg>
+        </button>
+        <button type="button" id="undo" class="icon" disabled title="Undo (Ctrl+Z)" aria-label="Undo">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5 3 9l4 4M3 9h9a5 5 0 0 1 0 10h-2"/></svg>
+        </button>
+        <button type="button" id="redo" class="icon" disabled title="Redo (Ctrl+Y)" aria-label="Redo">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m13 5 4 4-4 4M17 9H8a5 5 0 0 0 0 10h2"/></svg>
+        </button>
+        <button type="button" id="reset-edits" class="quiet small" disabled>Reset edits</button>
+      </div>
+      <div class="tool-group zoom" aria-label="Zoom">
+        <button type="button" id="zoom-out" class="icon" title="Zoom out (−)" aria-label="Zoom out">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10h10"/></svg>
+        </button>
+        <output id="zoom-level" class="zoom-level">100%</output>
+        <button type="button" id="zoom-in" class="icon" title="Zoom in (+)" aria-label="Zoom in">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10h10M10 5v10"/></svg>
+        </button>
+        <button type="button" id="zoom-fit" class="quiet small" title="Fit sheet (0)">Fit</button>
+      </div>
+    </div>
+
+    <div class="viewport-wrap">
+      <div id="viewport" class="viewport">
+        <div id="stage" class="stage">
+          <div id="preview-svg" class="preview-svg" hidden></div>
+          <svg id="overlay" class="overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div class="empty-sheet" id="empty-sheet">
+            <p>Choose a place and sheet size on the left, then load the map.</p>
+          </div>
         </div>
       </div>
-    </section>
-
-    <section id="job" hidden>
-      <h2 id="job-title">Progress</h2>
-      <div class="command">
-        <code id="command"></code>
-        <button type="button" id="copy" class="secondary small">Copy</button>
+      <div id="preview-busy" class="busy" hidden role="status" aria-live="polite">
+        <div class="busy-bar" aria-hidden="true"></div>
+        <div class="busy-card">
+          <span class="busy-spinner" aria-hidden="true"></span>
+          <div>
+            <p id="busy-title" class="busy-title">Redrawing preview</p>
+            <p id="busy-detail" class="busy-detail"></p>
+          </div>
+        </div>
       </div>
-      <div class="actions tight">
-        <button type="button" id="cancel" class="secondary small" hidden>Cancel</button>
-      </div>
-      <pre id="log"></pre>
-      <div id="results" class="cards"></div>
-    </section>
 
-    <section>
-      <h2>History</h2>
-      <div id="history" class="cards"></div>
-      <p id="history-empty" class="hint" hidden>No posters yet.</p>
-    </section>
+      <!-- Progress of loading and exporting -->
+      <section id="job" class="console" hidden aria-live="polite">
+        <header class="console-head">
+          <h2 id="job-title">Progress</h2>
+          <span id="job-status" class="status"></span>
+          <div class="console-actions">
+            <button type="button" id="cancel" class="quiet small" hidden>Cancel</button>
+            <button type="button" id="copy" class="quiet small" title="Copy the equivalent command line">Copy command</button>
+            <button type="button" id="close-job" class="icon" aria-label="Close progress">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+            </button>
+          </div>
+        </header>
+        <code id="command" class="command"></code>
+        <pre id="log"></pre>
+        <div id="results" class="results"></div>
+      </section>
+    </div>
+
+    <footer class="statusbar">
+      <p id="preview-state" class="preview-state">Nothing loaded yet</p>
+      <pre id="preview-log" class="preview-log" hidden></pre>
+      <p class="keys">Scroll to zoom · drag with Space or the middle button to pan</p>
+    </footer>
   </main>
 
-  <footer>
-    <p>
-      <a href="https://github.com/Dirnei/map2plotter">map2plotter</a>
-      is based on <a href="https://github.com/originalankur/maptoposter">maptoposter</a> by Ankur Gupta
-      (MIT license). Map data © OpenStreetMap contributors.
+  <!-- Exported posters -->
+  <aside id="posters" class="drawer" hidden aria-label="Exported posters">
+    <header class="drawer-head">
+      <h2>Exported posters</h2>
+      <button type="button" id="close-posters" class="icon" aria-label="Close">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+      </button>
+    </header>
+    <div id="history" class="cards"></div>
+    <p id="history-empty" class="hint" hidden>Exported SVGs show up here.</p>
+    <p class="credit">
+      <a href="https://github.com/Dirnei/map2plotter">map2plotter</a> is based on
+      <a href="https://github.com/originalankur/maptoposter">maptoposter</a> by Ankur Gupta (MIT).
+      Map data © OpenStreetMap contributors.
     </p>
-  </footer>
+  </aside>
+</div>
 
-  <script type="module" src="/static/app.js"></script>
+<script type="module" src="/static/app.js"></script>
 </body>
 </html>

@@ -164,6 +164,7 @@ class PlotterSettings:
     water_spacing: float | None = None  # Defaults to hatch_spacing
     parks_spacing: float | None = None  # Defaults to hatch_spacing
     water_outline: bool = False
+    style: str = "plotter"  # 'plotter' (pen paths) or 'standard' (filled vector graphic)
 
     def fill_mode(self, kind):
         """Fill mode ('hatch' or 'concentric') for 'water' or 'parks'."""
@@ -386,6 +387,10 @@ def render_roads(roads_by_class, pen, page, knockout, width_mm, height_mm):
     """
     strokes = {}
     covered = knockout
+    # A single-stroke road is clipped by its centreline, so it has to stop half a pen
+    # before the ink above it: junctions then touch instead of overlapping, and ways
+    # running right alongside a bigger road (mapped sidewalks) drop out
+    clear = knockout.buffer(pen / 2, quad_segs=4) if not knockout.is_empty else knockout
     ink_areas = []
     for key, _, _ in ROAD_CLASSES:
         lines = roads_by_class.get(key)
@@ -394,13 +399,13 @@ def render_roads(roads_by_class, pen, page, knockout, width_mm, height_mm):
         w = road_width_mm(key, width_mm, height_mm)
         lines = lines.simplify(pen / 4)
         ink = _buffer_union(lines, max(w, pen) / 2).intersection(page)
-        visible = ink.difference(covered)
         if w <= pen:
-            strokes[key] = to_polylines(merge_lines(lines.intersection(visible)))
+            strokes[key] = to_polylines(merge_lines(lines.intersection(ink.difference(clear))))
         else:
-            area = _buffer_union(lines, w / 2).intersection(visible)
+            area = _buffer_union(lines, w / 2).intersection(ink.difference(covered))
             strokes[key] = fill_area(area, pen, lines)
         covered = covered.union(ink)
+        clear = clear.union(_buffer_union(lines, (max(w, pen) + pen) / 2))
         ink_areas.append(ink)
     return strokes, unary_union(ink_areas) if ink_areas else Polygon()
 
@@ -423,6 +428,10 @@ def _clip_lines(polylines, exclude):
     return to_polylines(shapely.difference(MultiLineString(lines), exclude))
 
 
+# White space between fill strokes (water, parks) and roads or text, in pen widths
+FILL_CLEARANCE = 1.0
+
+
 def render_areas(polygons, spacing, angle, exclude, page, mode="hatch", pen=None, outline=False):
     """
     Fill polygons (mm) inside the page, leaving out the excluded area.
@@ -431,7 +440,8 @@ def render_areas(polygons, spacing, angle, exclude, page, mode="hatch", pen=None
         polygons: Area geometry in page mm (or None)
         spacing: Distance between fill lines
         angle: Hatch angle in degrees (hatch mode)
-        exclude: Area to keep free (roads, text, erase regions)
+        exclude: Area to keep free (roads, text, erase regions); fills keep
+            FILL_CLEARANCE pen widths of white space from it
         page: Page polygon
         mode: 'hatch' (parallel lines) or 'concentric' (inset contours)
         pen: Pen width (defaults to the spacing)
@@ -443,6 +453,9 @@ def render_areas(polygons, spacing, angle, exclude, page, mode="hatch", pen=None
     if polygons is None or polygons.is_empty:
         return []
     pen = spacing if pen is None else pen
+    if exclude is not None and not exclude.is_empty:
+        # Clip the fill's ink, not just its centreline: half a pen plus a visible gap
+        exclude = exclude.buffer(pen * (0.5 + FILL_CLEARANCE), quad_segs=4)
     area = polygons.intersection(page)
     out = []
     if outline:
@@ -734,6 +747,58 @@ def _polygons_mm(gdf, crs, xlim, ylim, width_mm):
     return unary_union(geoms) if geoms else None
 
 
+def _prepare(edges, water, parks, xlim, ylim, texts, settings, edits):
+    """
+    Project everything onto the page (mm); shared by both output styles.
+
+    Returns:
+        dict with page, text_lines, knockout (text block and erase regions),
+        roads_by_class ({key: lines in mm}), water and parks (polygons in mm,
+        None when missing or hidden)
+    """
+    W, pen = settings.width_mm, settings.pen_width
+    page = box(0, 0, W, settings.height_mm)
+
+    def hidden(key):
+        return edits is not None and edits.layer_hidden(key)
+
+    print("Laying out stroke text...")
+    text_lines, knockout = layout_text(texts, W, settings.height_mm, pen, edits)
+    text_lines = to_polylines(MultiLineString(text_lines).intersection(page))
+    if edits is not None:
+        # Erase regions clear the map like the text block does (text itself stays)
+        knockout = unary_union([knockout, edits.erase_area(W, settings.height_mm)])
+
+    keys = edges["highway"].map(classify_highway)
+    roads_by_class = {}
+    for key in keys.unique():
+        if hidden(key):
+            continue
+        geoms = shapely.clip_by_rect(edges.geometry[keys == key].values, xlim[0], ylim[0], xlim[1], ylim[1])
+        lines = [page_transform(g, xlim, ylim, W) for g in geoms if not g.is_empty]
+        roads_by_class[key] = MultiLineString(
+            [ln for g in lines for ln in to_shapely_lines(g)]
+        )
+
+    def areas(gdf, key):
+        if hidden(key):
+            return None
+        geom = _polygons_mm(gdf, edges.crs, xlim, ylim, W)
+        if geom is None:
+            return None
+        geom = geom.intersection(page)
+        return None if geom.is_empty else geom
+
+    return {
+        "page": page,
+        "text_lines": text_lines,
+        "knockout": knockout,
+        "roads_by_class": roads_by_class,
+        "water": areas(water, "water"),
+        "parks": areas(parks, "parks"),
+    }
+
+
 def render(output_file, edges, water, parks, xlim, ylim, theme, texts, settings, edits=None):
     """
     Render a plotter-ready SVG poster.
@@ -750,50 +815,133 @@ def render(output_file, edges, water, parks, xlim, ylim, theme, texts, settings,
         edits: Optional poster_edits.Edits
     """
     W, H, pen = settings.width_mm, settings.height_mm, settings.pen_width
-    page = box(0, 0, W, H)
-
-    def hidden(key):
-        return edits is not None and edits.layer_hidden(key)
-
-    print("Laying out stroke text...")
-    text_lines, knockout = layout_text(texts, W, H, pen, edits)
-    text_lines = to_polylines(MultiLineString(text_lines).intersection(page))
-    if edits is not None:
-        # Erase regions clear the map like the text block does (text itself stays)
-        knockout = unary_union([knockout, edits.erase_area(W, H)])
+    m = _prepare(edges, water, parks, xlim, ylim, texts, settings, edits)
+    page, knockout, water_area = m["page"], m["knockout"], m["water"]
 
     print("Converting roads to pen strokes...")
-    keys = edges["highway"].map(classify_highway)
-    roads_by_class = {}
-    for key in keys.unique():
-        if hidden(key):
-            continue
-        geoms = shapely.clip_by_rect(edges.geometry[keys == key].values, xlim[0], ylim[0], xlim[1], ylim[1])
-        lines = [page_transform(g, xlim, ylim, W) for g in geoms if not g.is_empty]
-        roads_by_class[key] = MultiLineString(
-            [ln for g in lines for ln in to_shapely_lines(g)]
-        )
-    road_strokes, road_area = render_roads(roads_by_class, pen, page, knockout, W, H)
+    road_strokes, road_area = render_roads(m["roads_by_class"], pen, page, knockout, W, H)
 
     print("Filling water and parks...")
     exclude = unary_union([road_area, knockout])
-    crs = edges.crs
-    water_lines, parks_lines = [], []
-    if not hidden("water"):
-        water_lines = render_areas(
-            _polygons_mm(water, crs, xlim, ylim, W), settings.spacing("water"), WATER_HATCH_ANGLE, exclude, page,
-            mode=settings.fill_mode("water"), pen=pen, outline=settings.water_outline,
-        )
-    if not hidden("parks"):
-        parks_lines = render_areas(
-            _polygons_mm(parks, crs, xlim, ylim, W), settings.spacing("parks"), PARKS_HATCH_ANGLE, exclude, page,
-            mode=settings.fill_mode("parks"), pen=pen,
-        )
+    water_lines = render_areas(
+        water_area, settings.spacing("water"), WATER_HATCH_ANGLE, exclude, page,
+        mode=settings.fill_mode("water"), pen=pen, outline=settings.water_outline,
+    )
+    parks_exclude = exclude
+    if water_area is not None:
+        # Water wins where it overlaps a park (a pond in a park). Water ink reaches
+        # half a pen past its area (hatch ends, outline), so keep clear of that too.
+        parks_exclude = unary_union([exclude, water_area.buffer(pen / 2, quad_segs=4)])
+    parks_lines = render_areas(
+        m["parks"], settings.spacing("parks"), PARKS_HATCH_ANGLE, parks_exclude, page,
+        mode=settings.fill_mode("parks"), pen=pen,
+    )
 
     entries = [("water", theme["water"], water_lines), ("parks", theme["parks"], parks_lines)]
     for key, _, _ in reversed(ROAD_CLASSES):
         entries.append((key, theme[key], road_strokes.get(key, [])))
-    entries.append(("text", theme["text"], text_lines))
+    entries.append(("text", theme["text"], m["text_lines"]))
 
     print(f"Writing plotter SVG ({W:g} × {H:g} mm, pen {pen:g} mm)...")
     write_svg(output_file, build_layers(entries), settings)
+
+
+# ---------------------------------------------------------------------------
+# Standard (filled) SVG
+# ---------------------------------------------------------------------------
+
+STYLES = ("plotter", "standard")
+PAPER_COLOR = "#ffffff"
+
+
+def _area_path(geom):
+    """SVG path data for polygon geometry (rings as closed subpaths, holes included)."""
+    parts = []
+    for ring in to_polylines(geom):
+        if len(ring) < 3:
+            continue
+        pts = [f"{_fmt(x)},{_fmt(y)}" for x, y in ring]
+        parts.append(f"M{pts[0]} L{' '.join(pts[1:])} Z")
+    return " ".join(parts)
+
+
+def _lines_path(polylines):
+    """SVG path data for open polylines."""
+    parts = []
+    for poly in polylines:
+        if len(poly) < 2:
+            continue
+        pts = [f"{_fmt(x)},{_fmt(y)}" for x, y in poly]
+        parts.append(f"M{pts[0]} L{' '.join(pts[1:])}")
+    return " ".join(parts)
+
+
+def render_standard(output_file, edges, water, parks, xlim, ylim, theme, texts, settings, edits=None):
+    """
+    Render the poster as an ordinary vector graphic: filled water and parks,
+    roads as lines of their real width, no hatching or pen-path tracing.
+
+    Same arguments as render; the pen width only sets the text stroke.
+    """
+    W, H, pen = settings.width_mm, settings.height_mm, settings.pen_width
+    m = _prepare(edges, water, parks, xlim, ylim, texts, settings, edits)
+    knockout = m["knockout"]
+
+    def cut(geom):
+        if geom is None or geom.is_empty or knockout.is_empty:
+            return geom
+        return geom.difference(knockout)
+
+    water_area = cut(m["water"])
+    parks_area = m["parks"]
+    if parks_area is not None and m["water"] is not None:
+        parks_area = parks_area.difference(m["water"])  # Water wins where they overlap
+    parks_area = cut(parks_area)
+
+    ET.register_namespace("", SVG_NS)
+    ET.register_namespace("inkscape", INKSCAPE_NS)
+    root = ET.Element(f"{{{SVG_NS}}}svg", {
+        "version": "1.1",
+        "width": f"{_fmt(W)}mm",
+        "height": f"{_fmt(H)}mm",
+        "viewBox": f"0 0 {_fmt(W)} {_fmt(H)}",
+    })
+    ET.SubElement(root, f"{{{SVG_NS}}}rect", {"width": _fmt(W), "height": _fmt(H), "fill": PAPER_COLOR})
+
+    def layer(key, d, attrs):
+        if not d:
+            return
+        g = ET.SubElement(root, f"{{{SVG_NS}}}g", {
+            "id": key,
+            f"{{{INKSCAPE_NS}}}groupmode": "layer",
+            f"{{{INKSCAPE_NS}}}label": key,
+            "data-key": key,
+            **attrs,
+        })
+        ET.SubElement(g, f"{{{SVG_NS}}}path", {"d": d})
+
+    def stroke(color, width):
+        return {
+            "fill": "none", "stroke": color, "stroke-width": _fmt(width),
+            "stroke-linecap": "round", "stroke-linejoin": "round",
+        }
+
+    print("Filling water and parks...")
+    for key, area in (("parks", parks_area), ("water", water_area)):
+        if area is not None and not area.is_empty:
+            layer(key, _area_path(area), {"fill": theme[key], "fill-rule": "evenodd", "stroke": "none"})
+
+    print("Drawing roads...")
+    for key, _, _ in reversed(ROAD_CLASSES):  # Lowest class first, so bigger roads sit on top
+        lines = m["roads_by_class"].get(key)
+        if lines is None or lines.is_empty:
+            continue
+        lines = cut(lines.intersection(m["page"]))
+        layer(key, _lines_path(to_polylines(merge_lines(lines))), stroke(theme[key], road_width_mm(key, W, H)))
+
+    layer("text", _lines_path(m["text_lines"]), stroke(theme["text"], pen))
+
+    print(f"Writing standard SVG ({W:g} × {H:g} mm)...")
+    tree = ET.ElementTree(root)
+    ET.indent(tree)
+    tree.write(output_file, encoding="utf-8", xml_declaration=True)

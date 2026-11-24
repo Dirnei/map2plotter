@@ -171,6 +171,18 @@ def test_road_not_hatched_over():
         assert not LineString(p).intersects(inner)
 
 
+@pytest.mark.parametrize("mode, outline", [("hatch", False), ("hatch", True), ("concentric", False)])
+def test_fill_strokes_keep_clear_of_roads(mode, outline):
+    # The fill's ink (centreline + half the pen) must not touch the road, with a visible gap
+    pen = 0.3
+    park = box(0, 0, 50, 50)
+    road = LineString([(-10, 25), (60, 25)]).buffer(1)
+    lines = ps.render_areas(park, 0.6, -45, road, box(0, 0, 100, 100), mode=mode, pen=pen, outline=outline)
+    assert lines
+    gap = min(LineString(p).distance(road) for p in lines if len(p) >= 2)
+    assert gap >= pen / 2 + ps.FILL_CLEARANCE * pen - 1e-6
+
+
 # --- 4.x typography ---------------------------------------------------------
 
 
@@ -447,6 +459,75 @@ def test_render_erase_region(tmp_path):
             assert not LineString(pts).intersects(inner), label
 
 
+def _ink_gap(a, b):
+    """Smallest centreline distance between two sets of polylines."""
+    a = MultiLineString([p for p in a if len(p) >= 2])
+    b = MultiLineString([p for p in b if len(p) >= 2])
+    return a.distance(b)
+
+
+@pytest.mark.parametrize("fill", ["hatch", "concentric"])
+@pytest.mark.parametrize("outline", [False, True])
+def test_parks_keep_clear_of_water(tmp_path, fill, outline):
+    # A park overlapping a pond: the pond wins, the park fill stops with a gap
+    roads, _, _, xlim, ylim = _synthetic_inputs()
+    crs, x0, y0 = roads.crs, 500000, 5000000
+    water = gpd.GeoDataFrame({"geometry": [box(x0 - 300, y0 + 200, x0 + 300, y0 + 700)]}, crs=crs)
+    parks = gpd.GeoDataFrame({"geometry": [box(x0 - 600, y0 + 100, x0 + 600, y0 + 900)]}, crs=crs)
+    pen = 0.3
+    settings = ps.PlotterSettings(
+        300, 400, pen, 0.6, water_fill=fill, parks_fill=fill, water_outline=outline
+    )
+    out = tmp_path / "poster.svg"
+    ps.render(out, roads, water, parks, xlim, ylim, THEME, TEXTS, settings)
+    layers = _paths_by_label(_parse(out))
+    water_lines = next(p for label, p in layers.items() if "water" in label)
+    park_lines = next(p for label, p in layers.items() if "parks" in label)
+    assert water_lines and park_lines
+    # 0.02 mm slack: buffers round corners with straight segments, which cut slightly inside
+    assert _ink_gap(water_lines, park_lines) >= pen + ps.FILL_CLEARANCE * pen - 0.02
+
+
+def test_parks_fill_water_area_when_water_hidden(tmp_path):
+    roads, _, _, xlim, ylim = _synthetic_inputs()
+    crs, x0, y0 = roads.crs, 500000, 5000000
+    water = gpd.GeoDataFrame({"geometry": [box(x0 - 300, y0 + 200, x0 + 300, y0 + 700)]}, crs=crs)
+    parks = gpd.GeoDataFrame({"geometry": [box(x0 - 600, y0 + 100, x0 + 600, y0 + 900)]}, crs=crs)
+    settings = ps.PlotterSettings(300, 400, 0.3, 0.6)
+    edits = poster_edits.parse_edits({"hidden_layers": ["water"]})
+    shown, hidden = tmp_path / "shown.svg", tmp_path / "hidden.svg"
+    ps.render(shown, roads, water, parks, xlim, ylim, THEME, TEXTS, settings)
+    ps.render(hidden, roads, water, parks, xlim, ylim, THEME, TEXTS, settings, edits)
+    count = lambda path: sum(  # noqa: E731
+        len(p) for label, p in _paths_by_label(_parse(path)).items() if "parks" in label
+    )
+    assert count(hidden) > count(shown)
+
+
+def test_lower_road_ink_does_not_overlap_higher_road():
+    pen = 0.3
+    residential = LineString([(0, 50), (100, 50)])
+    footway_along = LineString([(20, 50.2), (80, 50.2)])  # sidewalk drawn right next to the road
+    footway_cross = LineString([(50, 50), (50, 90)])      # T junction
+    strokes, _ = ps.render_roads(
+        {
+            "road_residential": MultiLineString([residential]),
+            "road_default": MultiLineString([footway_along, footway_cross]),
+        },
+        pen, box(0, 0, 100, 100), Polygon(), 150, 150,
+    )
+    higher = MultiLineString(strokes["road_residential"])
+    lower = [LineString(p) for p in strokes["road_default"]]
+    assert lower, "the crossing footway must stay"
+    # Ink edges may touch at the junction, never overlap
+    assert min(ln.distance(higher) for ln in lower) >= pen - 1e-6
+    # ...and the junction stays connected (no visible gap)
+    assert min(ln.distance(higher) for ln in lower) <= pen + 0.05
+    # The sidewalk on top of the road is dropped
+    assert not any(ln.intersects(footway_along.buffer(0.01)) and ln.length > 1 for ln in lower
+                   if abs(ln.coords[0][1] - 50.2) < 0.01 and abs(ln.coords[-1][1] - 50.2) < 0.01)
+
+
 def test_render_hidden_parks_layer(tmp_path):
     roads, water, parks, xlim, ylim = _synthetic_inputs()
     settings = ps.PlotterSettings(300, 400, 0.3, 0.3)
@@ -478,8 +559,65 @@ def test_hidden_coords_keeps_attribution():
     assert knockout.area < full.area
 
 
+def test_hidden_attribution_is_not_drawn():
+    edits = poster_edits.parse_edits({"text": {"attribution": {"hidden": True}}})
+    lines, boxes = ps._layout(TEXTS, 300, 400, 0.3, edits)
+    full_lines, _ = ps._layout(TEXTS, 300, 400, 0.3)
+    assert "attribution" not in boxes and "coords" in boxes
+    assert len(lines) < len(full_lines)
+
+
 def test_text_boxes_default_positions():
     boxes = ps.text_boxes(TEXTS, 300, 400)
     assert set(boxes) >= {"city", "country", "coords", "divider", "attribution"}
     minx, miny, maxx, maxy = boxes["city"]
     assert minx < 150 < maxx and miny < 400 * (1 - ps.CITY_Y) < maxy
+
+
+# --- Standard (filled) SVG ----------------------------------------------------
+
+
+def _render_standard(tmp_path, edits=None):
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    out = tmp_path / "standard.svg"
+    ps.render_standard(out, roads, water, parks, xlim, ylim, THEME, TEXTS,
+                       ps.PlotterSettings(300, 400, 0.3, 0.3), edits)
+    return _parse(out)
+
+
+def _subpaths(d):
+    for sub in d.split("M")[1:]:
+        tokens = sub.replace("L", " ").replace("Z", " ").split()
+        yield [tuple(map(float, t.split(","))) for t in tokens]
+
+
+def test_standard_svg_fills_areas_and_strokes_roads_at_width(tmp_path):
+    root = _render_standard(tmp_path)
+    groups = {g.get("data-key"): g for g in root.findall(f"{SVG}g")}
+    assert {"water", "parks", "road_motorway", "road_primary", "road_residential", "text"} <= set(groups)
+    for key in ("water", "parks"):
+        assert groups[key].get("fill") == THEME[key]
+        assert groups[key].get("stroke") == "none"
+    for key in ("road_motorway", "road_residential"):
+        g = groups[key]
+        assert g.get("fill") == "none" and g.get("stroke") == THEME[key]
+        assert float(g.get("stroke-width")) == pytest.approx(ps.road_width_mm(key, 300, 400), abs=1e-3)
+    # No hatching: an area is a handful of rings, not hundreds of fill strokes
+    assert len(list(_subpaths(groups["parks"].find(f"{SVG}path").get("d")))) < 5
+    # Bigger roads are drawn after (on top of) smaller ones
+    order = [g.get("data-key") for g in root.findall(f"{SVG}g")]
+    assert order.index("road_residential") < order.index("road_primary") < order.index("road_motorway")
+
+
+def test_standard_svg_keeps_text_block_and_hidden_layers(tmp_path):
+    edits = poster_edits.parse_edits({"hidden_layers": ["parks"]})
+    root = _render_standard(tmp_path, edits)
+    keys = {g.get("data-key") for g in root.findall(f"{SVG}g")}
+    assert "parks" not in keys and "water" in keys
+    _, knockout = ps.layout_text(TEXTS, 300, 400, 0.3)
+    inner = knockout.buffer(-0.01)
+    for g in root.findall(f"{SVG}g"):
+        if g.get("data-key") == "text":
+            continue
+        for pts in _subpaths(g.find(f"{SVG}path").get("d")):
+            assert not LineString(pts).intersects(inner), g.get("data-key")

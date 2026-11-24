@@ -339,6 +339,30 @@ def test_export_writes_poster(env):
     assert names == ["paris_noir_1.svg"]
 
 
+def test_standard_style_in_preview_and_export(env):
+    client, _, fake_cli = env
+    load_paris(client, fake_cli)
+    preview = client.post("/api/preview", json={"theme": "noir", "style": "standard"}).json()
+    run_to_end(client, preview["id"])
+    assert "--style standard" in preview["command"]
+    job = client.post("/api/export", json={"theme": "noir", "style": "standard"}).json()
+    run_to_end(client, job["id"])
+    assert "--style standard" in job["command"]
+    load = client.post("/api/load", json={"city": "Paris", "country": "France", "style": "standard"}).json()
+    run_to_end(client, load["id"])
+    assert "--style standard" in load["command"]
+    plain = client.post("/api/export", json={"theme": "noir"}).json()
+    run_to_end(client, plain["id"])
+    assert "--style" not in plain["command"]
+    assert client.post("/api/export", json={"style": "raster"}).status_code == 422
+    # Fill settings are greyed out in standard mode: neither checked nor passed on
+    fills = {"theme": "noir", "pen_width": 1, "water_spacing": 0.5, "water_fill": "concentric", "water_outline": True}
+    assert client.post("/api/export", json={**fills}).status_code == 422
+    job = client.post("/api/export", json={**fills, "style": "standard"}).json()
+    run_to_end(client, job["id"])
+    assert "--water" not in job["command"] and "--pen-width 1" in job["command"]
+
+
 def test_newer_preview_replaces_running_preview(env):
     client, _, fake_cli = env
     load_paris(client, fake_cli)
