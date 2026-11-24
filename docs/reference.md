@@ -86,6 +86,9 @@ Every run writes one SVG to `posters/<city>_<theme>_<timestamp>.svg` (or one per
 | `--style` | | `plotter` (pen paths, hatched fills) or `standard` (filled water and parks on the theme's background colour, roads at their real width, for screens and printing; the fill options do not apply) | `plotter` |
 | `--pdf` | | With `--style standard`: write a one-page vector PDF at the sheet size instead of an SVG, e.g. for a print shop. An `--output` ending in `.pdf` does the same | off |
 | `--bleed` | | Bleed (Beschnittzugabe) in mm added on every side of a PDF. The map runs into it and the print shop trims it off: a 594 × 841 mm sheet becomes a 600 × 847 mm PDF with its TrimBox on the sheet. The map is scaled up slightly to fill it, text stays placed on the sheet | `3` |
+| `--font` | | Font family for the text, one of the [bundled fonts](#fonts) (case does not matter) | `Roboto` |
+| `--line-font` | | Single-line pen font for the small plotter text (country, coordinates, credit): `futural`, `futuram`, `rowmans`, `rowmand`, `timesr`, `scripts` or `gothiceng` | `futural` |
+| `--title-fill` | | Inside the outlined plotter city title: `outline` (nothing), `hatch` (lines at `--hatch-spacing`) or `solid` (contours one pen width apart, looks filled) | `outline` |
 | `--display-city` / `--display-country` | `-dc` / `-dC` | Text on the poster instead of the city/country name | |
 | `--country-label` | | Override the country line | |
 | `--edits` | | Apply an [edit list](#edit-lists) | |
@@ -93,6 +96,7 @@ Every run writes one SVG to `posters/<city>_<theme>_<timestamp>.svg` (or one per
 | `--cache-only` | | Never download map data or geocode; fail if the area is not cached | |
 | `--overpass-url` | | OpenStreetMap server URL, or `auto` | `$OVERPASS_URL` or `auto` |
 | `--list-themes` | | List the themes | |
+| `--list-fonts` | | List the bundled font families | |
 
 `--color` keys are `bg` (background, standard style only), `text`, `water`, `parks`, `road_motorway`, `road_primary`, `road_secondary`, `road_tertiary`, `road_residential` and `road_default`.
 
@@ -109,6 +113,9 @@ map2plotter -c "Amsterdam" -C "Netherlands" -d 4000 --water-outline --water-fill
 # Black-ink theme with blue water (two pens)
 map2plotter -c "Rome" -C "Italy" -d 8000 -t japanese_ink --color water=#1f5fa8
 
+# Playfair Display title, filled solid by the pen, serif small text
+map2plotter -c "Vienna" -C "Austria" -d 6000 --font "Playfair Display" --title-fill solid --line-font rowmans
+
 # Re-render from cached data only (no downloads)
 map2plotter -c "Venice" -C "Italy" -d 3000 --cache-only -o venice.svg
 ```
@@ -119,7 +126,7 @@ Distance guide: 4000–6000 m for small or dense cities (Venice, Amsterdam's old
 
 - **Roads** keep the road hierarchy. A road wider than the pen is filled with parallel strokes; narrower roads get a single centerline. Where roads overlap, only the more important road is drawn.
 - **Water and parks** are hatch-filled at different angles, or filled with concentric contours. Roads are left out of the fill. Water can get an outline; the fill then keeps one spacing away from it.
-- **Text** (city, country, coordinates, divider and the OpenStreetMap attribution) is drawn with a single-stroke (Hershey) font, and the map is cleared behind it. The font covers Latin script: accented letters are drawn without their accents, and other scripts (e.g. CJK, Arabic) are skipped with a warning. Use a Latin `--display-city` for those cities.
+- **Text:** the city name is drawn as the letter outlines (outer edges and the holes of letters like O) of the chosen font's Bold weight, optionally filled with hatch lines or solid contours (`--title-fill`). The small lines (country, coordinates, OpenStreetMap attribution) are too small for outlines, so they are drawn with a single-stroke (Hershey) font, `--line-font`. The map is cleared behind all text. Fonts cover Latin script (the Hershey fonts draw accented letters without their accents); other scripts (e.g. CJK, Arabic) are skipped with a warning. Use a Latin `--display-city` for those cities.
 - **Pens:** every distinct colour becomes its own Inkscape layer, so you can plot one pen after another. Inside a layer, each element type (water, parks, each road class, text) has its own labelled group. There is no background: use coloured paper instead.
 - **Size:** the SVG page is in millimetres (1 SVG unit = 1 mm), with every path inside the page.
 
@@ -130,6 +137,16 @@ vpype read posters/venice_terracotta_*.svg linemerge linesort write --page-size 
 ```
 
 In Inkscape, *Layers and Objects* shows one layer per pen; hide all but one to plot (or export) a single pen.
+
+## Fonts
+
+map2plotter ships these font families from [Google Fonts](https://fonts.google.com/), each in Regular and Bold (Bebas Neue has one weight), reduced to Latin characters:
+
+Roboto (default), Montserrat, Josefin Sans, Raleway, Playfair Display, Lora, Cormorant Garamond, Bebas Neue, Space Mono.
+
+In **standard** style every text line is set in the chosen font (the city in Bold, the rest in Regular) as filled letter shapes. SVG and PDF contain the letters as paths, so a print shop needs no font files. In **plotter** style the font draws the city title as outlines; see [How the poster becomes pen paths](#how-the-poster-becomes-pen-paths). Fonts are never downloaded.
+
+All fonts are under the [SIL Open Font License](https://openfontlicense.org/); each family's `OFL.txt` sits next to its files in `src/map2plotter/data/fonts/`. To change the set, edit and run `scripts/build_fonts.py` (needs `fonttools` and `skia-pathops`), which fetches the fonts from the google/fonts repository, makes the static weights and subsets them.
 
 ## Web interface
 
@@ -145,11 +162,13 @@ Prefix the commands with `uv run` if you use uv. The server uses `posters/` and 
 The page works in two steps:
 
 1. **Location**: city, country (or exact coordinates), distance, poster size and OpenStreetMap server (automatic fallback, or a fixed server; **Check servers** shows which ones are up). **Load map** downloads the data once, streaming the generator's output, and shows the plotter SVG as the preview.
-2. **Customize**: pens, labels, pen width, fill modes, line spacing and water outline. Every change re-renders the preview from the loaded data with `--cache-only`, so nothing is downloaded again.
+2. **Customize**: pens, labels, font, pen width, fill modes, line spacing and water outline. Every change re-renders the preview from the loaded data with `--cache-only`, so nothing is downloaded again.
 
 **Pens:** each element (water, parks, each road class, text) gets a colour picker and, for map layers, a *Draw* toggle. Elements with the same colour share one pen and one Inkscape layer, and the list shows how many pens you need. Start from any theme's colours or use *Single pen*. Colour changes apply to the preview at once, without re-rendering, and the export passes them as `--color` options. **Export poster** writes the SVG to `posters/`, optionally one per theme.
 
 **Mode** (in *Place and sheet*): *Plotter* shows and exports pen paths. *Standard* shows and exports an ordinary vector poster: filled water and parks on a *Background* colour (a row in *Layers*), roads at their real width. *Lines and fills* is replaced there by *Print*, which sets the bleed and shows the resulting PDF size. Standard mode can also **Export PDF**: one page of sheet size plus bleed, RGB colours, without crop marks.
+
+**Text:** besides the labels, pick the **Font** for the poster text from the [bundled fonts](#fonts). In plotter mode, **City fill** chooses what the pen draws inside the outlined city letters (outline only, hatch or solid) and **Small text pen font** the single-line font of the country, coordinates and credit; both are greyed out in standard mode, where every line is set in the font.
 
 Zoom into the preview with **+ / − / Fit** (or the `+`, `-` and `0` keys) and Ctrl + mouse wheel; the preview is vector and stays sharp. Move around with the **Pan** tool or the middle mouse button.
 

@@ -33,7 +33,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from . import colors as poster_colors
 from . import edits as poster_edits
-from . import overpass, paths
+from . import fonts, overpass, paths
 
 POSTERS_DIR = paths.POSTERS_DIR
 THEMES_DIR = paths.THEMES_DIR
@@ -99,6 +99,9 @@ class CustomizeConfig(BaseModel):
     style: Literal["plotter", "standard"] = "plotter"
     pdf: bool = False  # Export a PDF instead of an SVG (standard style; previews are always SVG)
     bleed: float = 3.0  # mm on every side of a PDF (same default as the CLI)
+    font: str = fonts.DEFAULT_FONT
+    line_font: str = fonts.DEFAULT_LINE_FONT  # Plotter only
+    title_fill: str = "outline"  # Plotter only
     colors: Optional[dict] = None  # {pen colour key: '#rrggbb'} overrides
     edits: Optional[dict] = None
 
@@ -121,6 +124,37 @@ class CustomizeConfig(BaseModel):
     @classmethod
     def _strip(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("font", "line_font", "title_fill", mode="before")
+    @classmethod
+    def _default_text_option(cls, value, info):
+        defaults = {"font": fonts.DEFAULT_FONT, "line_font": fonts.DEFAULT_LINE_FONT, "title_fill": "outline"}
+        return defaults[info.field_name] if value in ("", None) else value
+
+
+def text_option_errors(font, line_font, title_fill):
+    """Check the font options; returns (canonical font name, {field: error message})."""
+    errors = {}
+    try:
+        font = fonts.resolve_family(font)
+    except fonts.FontError as e:
+        errors["font"] = str(e)
+    if line_font not in fonts.LINE_FONTS:
+        errors["line_font"] = f"Unknown line font '{line_font}'"
+    if title_fill not in fonts.TITLE_FILLS:
+        errors["title_fill"] = f"Unknown title fill '{title_fill}'"
+    return font, errors
+
+
+def text_option_args(font, line_font, title_fill, style):
+    """CLI options for the text (defaults omitted; the plotter-only ones only for plotter posters)."""
+    args = [] if font == fonts.DEFAULT_FONT else ["--font", font]
+    if style == "plotter":
+        if line_font != fonts.DEFAULT_LINE_FONT:
+            args += ["--line-font", line_font]
+        if title_fill != "outline":
+            args += ["--title-fill", title_fill]
+    return args
 
 
 def get_themes():
@@ -227,6 +261,9 @@ def validate_customize(data):
             if value is not None and value < config.pen_width and name not in errors:
                 errors[name] = f"{label} must not be less than the pen width"
 
+    config.font, text_errors = text_option_errors(config.font, config.line_font, config.title_fill)
+    errors.update(text_errors)
+
     if config.bleed < 0:
         errors["bleed"] = "Must not be negative"
     if config.pdf and config.style != "standard":
@@ -304,6 +341,7 @@ def customize_args(c, all_themes=None):
         if value:
             args += _opt(flag, value)
     args += ["--pen-width", _num(c.pen_width)]
+    args += text_option_args(c.font, c.line_font, c.title_fill, c.style)
     if c.style != "plotter":
         return args + ["--style", c.style]  # Fill and spacing options only apply to pen paths
     for flag, value in (
@@ -612,6 +650,12 @@ def list_themes():
     return get_themes()
 
 
+@app.get("/api/fonts")
+def list_fonts():
+    return {"fonts": fonts.font_families(), "default": fonts.DEFAULT_FONT,
+            "line_fonts": list(fonts.LINE_FONTS), "title_fills": list(fonts.TITLE_FILLS)}
+
+
 @app.get("/api/session")
 def session_state():
     return {
@@ -632,6 +676,12 @@ async def load(request: Request):
     style = data.get("style") or "plotter"
     if style not in ("plotter", "standard"):
         errors["style"] = f"Unknown style '{style}'"
+    font, text_errors = text_option_errors(
+        data.get("font") or fonts.DEFAULT_FONT,
+        data.get("line_font") or fonts.DEFAULT_LINE_FONT,
+        data.get("title_fill") or "outline",
+    )
+    errors.update(text_errors)
     if errors:
         return _invalid(errors)
 
@@ -639,6 +689,8 @@ async def load(request: Request):
     args = location_args(loc) + _opt("--theme", theme) + ["--output", str(rendered)]
     if style != "plotter":
         args += ["--style", style]
+    args += text_option_args(font, data.get("line_font") or fonts.DEFAULT_LINE_FONT,
+                             data.get("title_fill") or "outline", style)
 
     def loaded():
         SESSION.location, SESSION.loaded = loc, True
@@ -705,8 +757,14 @@ async def layout(request: Request):
         lat, lon = parse(loc.latitude), parse(loc.longitude)
     else:
         lat, lon = 0.0, 0.0  # Same text width as real coordinates
+    style = data.get("style") if data.get("style") in plotter.STYLES else "plotter"
+    font, errors = text_option_errors(data.get("font") or fonts.DEFAULT_FONT,
+                                      data.get("line_font") or fonts.DEFAULT_LINE_FONT, "outline")
+    if errors:
+        return _invalid(errors)
     texts = plotter.poster_texts(city, country, lat, lon, loc.width, loc.height)
-    boxes = plotter.text_boxes(texts, loc.width, loc.height)
+    boxes = plotter.text_boxes(texts, loc.width, loc.height, style=style, font=font,
+                               line_font=data.get("line_font") or fonts.DEFAULT_LINE_FONT)
     return {"width": loc.width, "height": loc.height, "boxes": boxes}
 
 

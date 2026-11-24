@@ -543,3 +543,53 @@ def test_page_credits_original_project(env):
     assert "<title>map2plotter</title>" in html
     assert 'href="https://github.com/originalankur/maptoposter"' in html
     assert 'href="https://github.com/Dirnei/map2plotter"' in html
+
+
+# --- Fonts ---------------------------------------------------------------------
+
+
+def test_font_list(env):
+    client, _, _ = env
+    body = client.get("/api/fonts").json()
+    assert body["default"] == "Roboto" and "Playfair Display" in body["fonts"]
+    assert "futural" in body["line_fonts"] and body["title_fills"] == ["outline", "hatch", "solid"]
+
+
+def test_font_options_in_commands(env):
+    client, _, fake_cli = env
+    load_paris(client, fake_cli)
+    default = client.post("/api/preview", json={"theme": "noir"}).json()
+    run_to_end(client, default["id"])
+    for flag in ("--font", "--line-font", "--title-fill"):
+        assert flag not in default["command"]
+    text = {"theme": "noir", "font": "playfair display", "line_font": "rowmans", "title_fill": "solid"}
+    plot = client.post("/api/export", json=text).json()
+    run_to_end(client, plot["id"])
+    assert "--font 'Playfair Display'" in plot["command"]
+    assert "--line-font rowmans" in plot["command"] and "--title-fill solid" in plot["command"]
+    std = client.post("/api/export", json={**text, "style": "standard"}).json()
+    run_to_end(client, std["id"])
+    assert "--font 'Playfair Display'" in std["command"]
+    assert "--line-font" not in std["command"] and "--title-fill" not in std["command"]
+    load = client.post("/api/load", json={"city": "Paris", "country": "France", "font": "Lora"}).json()
+    run_to_end(client, load["id"])
+    assert "--font Lora" in load["command"]
+
+
+@pytest.mark.parametrize("field, value", [("font", "Comic"), ("line_font", "arial"), ("title_fill", "dots")])
+def test_unknown_font_options_rejected(env, field, value):
+    client, _, fake_cli = env
+    load_paris(client, fake_cli)
+    res = client.post("/api/preview", json={"theme": "noir", field: value})
+    assert res.status_code == 422 and field in res.json()["errors"]
+
+
+def test_layout_boxes_follow_font(env):
+    client, _, fake_cli = env
+    load_paris(client, fake_cli, latitude="48.85", longitude="2.35")
+    roboto = client.post("/api/layout", json={}).json()["boxes"]
+    playfair = client.post("/api/layout", json={"font": "Playfair Display"}).json()["boxes"]
+    assert roboto["city"] != playfair["city"]
+    standard = client.post("/api/layout", json={"style": "standard"}).json()["boxes"]
+    assert standard["country"] != roboto["country"]  # Set in the font instead of the pen font
+    assert client.post("/api/layout", json={"font": "Comic"}).status_code == 422

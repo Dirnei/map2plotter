@@ -303,3 +303,58 @@ def test_matplotlib_not_imported():
     code = "import sys, map2plotter.poster, map2plotter.web; print('matplotlib' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "False"
+
+
+# --- Fonts ------------------------------------------------------------------------
+
+
+def _text_group(path):
+    return next(g for g in ET.parse(path).getroot().iter(f"{SVG_NS}g") if g.get("data-key") == "text")
+
+
+def test_font_selected(cli):
+    out = cli.tmp / "s.svg"
+    cli("--style", "standard", "--output", str(out))
+    roboto = ET.tostring(_text_group(out))
+    cli("--style", "standard", "--font", "montserrat", "--output", str(out))
+    assert ET.tostring(_text_group(out)) != roboto
+
+
+def test_unknown_font_rejected(cli, capsys):
+    assert exit_code(cli, "--font", "Comic") == 1
+    out = capsys.readouterr().out
+    assert "Comic" in out and "Roboto" in out and "Playfair Display" in out
+    assert cli.calls == []
+
+
+def test_list_fonts(capsys):
+    assert exit_code(cmp.main, ["--list-fonts"]) == 0
+    listed = capsys.readouterr().out.split("\n")
+    assert "Roboto" in listed and "Bebas Neue" in listed
+
+
+@pytest.mark.parametrize("args", [("--line-font", "arial"), ("--title-fill", "dots")])
+def test_invalid_text_options_rejected(cli, args):
+    assert exit_code(cli, *args) == 2
+    assert cli.calls == []
+
+
+def test_title_fill_and_line_font(cli):
+    out = cli.tmp / "p.svg"
+    cli("--output", str(out))
+    outline = len(list(_text_group(out).iter(f"{SVG_NS}path")))
+    cli("--title-fill", "solid", "--line-font", "rowmans", "--output", str(out))
+    assert len(list(_text_group(out).iter(f"{SVG_NS}path"))) > outline
+
+
+def test_cache_only_font_offline(cli, monkeypatch):
+    import requests
+
+    def no_network(*a, **k):
+        pytest.fail("network access for fonts")
+
+    monkeypatch.setattr(requests, "get", no_network)
+    monkeypatch.setattr(requests.Session, "request", no_network)
+    out = cli.tmp / "lora.svg"
+    cli("--cache-only", "--style", "standard", "--font", "Lora", "--output", str(out))
+    assert out.exists()

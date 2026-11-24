@@ -21,6 +21,8 @@ colorama==0.4.6 ; sys_platform == 'win32'
     # via tqdm
 fastapi==0.141.1
     # via map2plotter
+fonttools==4.68.0
+    # via map2plotter
 geographiclib==2.1
     # via geopy
 geopandas==1.1.2

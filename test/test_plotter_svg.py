@@ -8,6 +8,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 from shapely.geometry import LineString, MultiLineString, Point, Polygon, box
+from shapely.ops import unary_union
 
 import map2plotter.plotter as ps
 
@@ -213,10 +214,11 @@ def test_unsupported_glyphs_warn(capsys):
 
 
 def test_layout_knockout_contains_text():
-    lines, knockout = ps.layout_text(TEXTS, 300, 400, 0.3)
-    assert lines
-    for p in lines:
+    layout, knockout = ps.layout_text(TEXTS, 300, 400, 0.3)
+    assert layout.strokes and not layout.glyphs.is_empty
+    for p in layout.strokes:
         assert knockout.contains(LineString(p))
+    assert knockout.contains(layout.glyphs)
 
 
 # --- 5.x SVG ----------------------------------------------------------------
@@ -347,9 +349,9 @@ def test_render_text_block_free_of_map(tmp_path):
 
 def test_long_text_fits_page():
     texts = dict(TEXTS, city=("  ".join("KAPSTADTWESTKAP"), 60), attribution=("", 8))
-    lines, _ = ps.layout_text(texts, 200, 250, 0.3)
-    xs = [x for p in lines for x, _ in p]
-    assert min(xs) >= 200 * 0.05 - 0.5 and max(xs) <= 200 * 0.95 + 0.5
+    layout, _ = ps.layout_text(texts, 200, 250, 0.3)
+    minx, _, maxx, _ = layout.glyphs.bounds
+    assert minx >= 200 * 0.05 - 0.5 and maxx <= 200 * 0.95 + 0.5
 
 
 # --- Fill modes, water outline, edits ----------------------------------------
@@ -540,10 +542,9 @@ def test_render_hidden_parks_layer(tmp_path):
 
 
 def test_text_offset_moves_city():
-    base, _ = ps._layout(TEXTS, 300, 400, 0.3)
     edits = poster_edits.parse_edits({"text": {"city": {"dy": -10, "dx": 5}}})
-    moved_lines, moved_boxes = ps._layout(TEXTS, 300, 400, 0.3, edits)
-    _, base_boxes = ps._layout(TEXTS, 300, 400, 0.3)
+    moved_boxes = ps._layout(TEXTS, 300, 400, 0.3, edits).boxes
+    base_boxes = ps._layout(TEXTS, 300, 400, 0.3).boxes
     bx, by = base_boxes["city"].bounds[:2]
     mx, my = moved_boxes["city"].bounds[:2]
     assert mx - bx == pytest.approx(5) and my - by == pytest.approx(-10)
@@ -552,7 +553,7 @@ def test_text_offset_moves_city():
 
 def test_hidden_coords_keeps_attribution():
     edits = poster_edits.parse_edits({"text": {"coords": {"hidden": True}}})
-    _, boxes = ps._layout(TEXTS, 300, 400, 0.3, edits)
+    boxes = ps._layout(TEXTS, 300, 400, 0.3, edits).boxes
     assert "coords" not in boxes and "attribution" in boxes
     _, knockout = ps.layout_text(TEXTS, 300, 400, 0.3, edits)
     _, full = ps.layout_text(TEXTS, 300, 400, 0.3)
@@ -561,10 +562,10 @@ def test_hidden_coords_keeps_attribution():
 
 def test_hidden_attribution_is_not_drawn():
     edits = poster_edits.parse_edits({"text": {"attribution": {"hidden": True}}})
-    lines, boxes = ps._layout(TEXTS, 300, 400, 0.3, edits)
-    full_lines, _ = ps._layout(TEXTS, 300, 400, 0.3)
-    assert "attribution" not in boxes and "coords" in boxes
-    assert len(lines) < len(full_lines)
+    layout = ps._layout(TEXTS, 300, 400, 0.3, edits)
+    full = ps._layout(TEXTS, 300, 400, 0.3)
+    assert "attribution" not in layout.boxes and "coords" in layout.boxes
+    assert len(layout.strokes) < len(full.strokes)
 
 
 def test_text_boxes_default_positions():
@@ -638,3 +639,163 @@ def test_standard_pdf_written(tmp_path):
     data = out.read_bytes()
     assert data.startswith(b"%PDF-") and b"/Type /Page" in data
     assert b"/MediaBox [ 0 0 595.2756 841.8898 ]" in data  # A4 in points
+
+
+# --- Fonts: layout per style, plotter title, standard letters -------------------
+
+
+def _paths(group):
+    for path in group.iter(f"{SVG}path"):
+        yield from _subpaths(path.get("d"))
+
+
+def test_plotter_layout_outlines_city_only():
+    layout = ps._layout(TEXTS, 300, 400, 0.3)
+    city = layout.boxes["city"]
+    assert layout.glyphs.within(city.buffer(0.01))  # Only the city is set in the font
+    assert all(not city.intersects(LineString(p)) for p in layout.strokes)
+
+
+def test_standard_layout_sets_every_line_in_the_font():
+    layout = ps._layout(TEXTS, 300, 400, 0.3, style="standard")
+    assert len(layout.strokes) == 1  # Just the divider
+    for key in ("city", "country", "coords", "attribution"):
+        assert layout.glyphs.intersects(layout.boxes[key])
+
+
+def test_line_font_changes_small_text():
+    futural = ps._layout(TEXTS, 300, 400, 0.3).strokes
+    rowmans = ps._layout(TEXTS, 300, 400, 0.3, line_font="rowmans").strokes
+    assert futural != rowmans
+
+
+def test_wide_font_shrinks_to_fit():
+    texts = dict(TEXTS, city=("  ".join("KAPSTADTWESTKAP"), 60))
+    layout = ps._layout(texts, 200, 250, 0.3, font="Space Mono")
+    minx, _, maxx, _ = layout.glyphs.bounds
+    assert maxx - minx <= 200 * ps.MAX_TEXT_WIDTH + 0.5
+
+
+def test_font_changes_city_box():
+    roboto = ps.text_boxes(TEXTS, 300, 400)["city"]
+    playfair = ps.text_boxes(TEXTS, 300, 400, font="Playfair Display")["city"]
+    assert roboto != playfair
+
+
+def _title_settings(fill):
+    return ps.PlotterSettings(300, 400, 0.3, 1.0, title_fill=fill)
+
+
+def _o_glyph():
+    texts = dict(TEXTS, city=("O", 60))
+    return ps._layout(texts, 300, 400, 0.3).glyphs
+
+
+def test_title_outline_has_outer_and_counter_ring():
+    strokes = ps.title_strokes(_o_glyph(), _title_settings("outline"))
+    assert len(strokes) == 2
+    assert all(p[0] == pytest.approx(p[-1]) for p in strokes)  # Closed rings
+
+
+def test_title_hatch_inside_letters_only():
+    glyph = _o_glyph()
+    strokes = ps.title_strokes(glyph, _title_settings("hatch"))
+    fill = strokes[2:]
+    assert fill
+    for p in fill:
+        assert glyph.buffer(1e-6).contains(LineString(p))
+
+
+def test_title_solid_covers_letters():
+    glyph = _o_glyph()
+    pen = 0.3
+    strokes = ps.title_strokes(glyph, _title_settings("solid"))
+    ink = unary_union([LineString(p).buffer(pen / 2 + 0.01) for p in strokes])
+    assert glyph.difference(ink).area < 0.01 * glyph.area
+
+
+def test_render_title_fill_in_text_layer(tmp_path):
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    counts = {}
+    for fill in ps.TITLE_FILLS:
+        out = tmp_path / f"{fill}.svg"
+        ps.render(out, roads, water, parks, xlim, ylim, THEME, TEXTS,
+                  ps.PlotterSettings(300, 400, 0.3, 0.3, title_fill=fill))
+        root = _parse(out)
+        text = next(g for g in root.iter(f"{SVG}g") if g.get("data-key") == "text")
+        counts[fill] = len(list(_paths(text)))
+        for el in root.iter():
+            assert el.get("fill") in (None, "none")  # Still stroke-only
+    assert counts["outline"] < counts["hatch"] and counts["outline"] < counts["solid"]
+
+
+def test_standard_svg_letters_filled(tmp_path):
+    root = _render_standard(tmp_path)
+    text = [g for g in root.findall(f"{SVG}g") if g.get("data-key") == "text"]
+    filled = [g for g in text if g.get("fill") not in (None, "none")]
+    stroked = [g for g in text if g.get("fill") == "none"]
+    assert len(filled) == 1 and filled[0].get("fill") == THEME["text"] and filled[0].get("stroke") == "none"
+    assert filled[0].get("fill-rule") == "evenodd"  # Counters stay open
+    assert len(stroked) == 1  # The divider
+    assert len({g.get("id") for g in root.findall(f"{SVG}g")}) == len(root.findall(f"{SVG}g"))
+    for tag in ("text", "font"):
+        assert root.find(f".//{SVG}{tag}") is None
+
+
+def test_standard_svg_counter_open(tmp_path):
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    out = tmp_path / "o.svg"
+    texts = dict(TEXTS, city=("O", 60), country=("", 22), coords=("", 14), attribution=("", 8))
+    ps.render_standard(out, roads, water, parks, xlim, ylim, THEME, texts, ps.PlotterSettings(300, 400, 0.3, 0.3))
+    filled = next(g for g in _parse(out).findall(f"{SVG}g") if g.get("data-key") == "text" and g.get("fill") != "none")
+    rings = list(_paths(filled))
+    assert len(rings) == 2  # Outer edge and counter, combined even-odd
+
+
+def _pdf_streams(data):
+    import re
+    import zlib
+    import base64
+    out = []
+    for m in re.finditer(rb"<<(.*?)>>\s*stream\r?\n(.*?)endstream", data, re.S):
+        head, body = m.group(1), m.group(2)
+        try:
+            if b"ASCII85Decode" in head:
+                body = base64.a85decode(body.strip(), adobe=True)
+            if b"FlateDecode" in head:
+                body = zlib.decompress(body)
+        except Exception:
+            continue
+        out.append(body)
+    return out
+
+
+def test_standard_pdf_text_as_paths(tmp_path):
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    out = tmp_path / "poster.pdf"
+    ps.render_standard(out, roads, water, parks, xlim, ylim, THEME, TEXTS,
+                       ps.PlotterSettings(300, 400, 0.3, 0.3, font="Lora"))
+    data = out.read_bytes()
+    assert b"/FontFile" not in data
+    content = b"".join(_pdf_streams(data))
+    assert b" Tj" not in content and b" TJ" not in content  # No text operators
+    assert b"f*" in content
+
+
+@pytest.mark.parametrize("style", ["plotter", "standard"])
+def test_knockout_follows_chosen_font(tmp_path, style):
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    settings = ps.PlotterSettings(300, 400, 0.3, 0.3, style=style, font="Playfair Display")
+    out = tmp_path / "poster.svg"
+    (ps.render if style == "plotter" else ps.render_standard)(
+        out, roads, water, parks, xlim, ylim, THEME, TEXTS, settings)
+    layout, knockout = ps.layout_text(TEXTS, 300, 400, 0.3, **ps.text_options(settings))
+    for box_ in layout.boxes.values():
+        assert knockout.contains(box_)
+    inner = knockout.buffer(-0.01)
+    for g in _parse(out).iter(f"{SVG}g"):
+        if g.get("data-key") in (None, "text", "bg"):
+            continue
+        for pts in _paths(g):
+            if len(pts) >= 2:
+                assert not LineString(pts).intersects(inner), g.get("data-key")

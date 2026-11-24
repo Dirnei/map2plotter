@@ -3,7 +3,8 @@ Plotter SVG Output
 
 Turns projected map geometry into a pen-plotter-ready SVG: stroked paths only,
 sized in millimetres, with wide roads filled by parallel pen strokes, areas
-hatch-filled, single-stroke (Hershey) text, and one Inkscape layer per colour.
+hatch-filled, the city title as letter outlines of a bundled font, the other text
+in a single-stroke (Hershey) font, and one Inkscape layer per colour.
 """
 
 import math
@@ -16,8 +17,10 @@ import shapely
 from HersheyFonts import HersheyFonts
 from scipy.spatial import cKDTree
 from shapely import affinity
-from shapely.geometry import LineString, MultiLineString, Polygon, box
+from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box
 from shapely.ops import linemerge, unary_union
+
+from . import fonts
 
 MM_PER_PT = 25.4 / 72  # Typographic point
 REFERENCE_SIZE_MM = 304.8  # Shorter poster side at which the base font sizes and road widths apply
@@ -149,6 +152,9 @@ SVG_NS = "http://www.w3.org/2000/svg"
 
 
 FILL_MODES = ("hatch", "concentric")
+TITLE_FILLS = fonts.TITLE_FILLS
+LINE_FONTS = fonts.LINE_FONTS
+DEFAULT_LINE_FONT = fonts.DEFAULT_LINE_FONT
 
 
 @dataclass
@@ -166,6 +172,9 @@ class PlotterSettings:
     water_outline: bool = False
     style: str = "plotter"  # 'plotter' (pen paths) or 'standard' (filled vector graphic)
     bleed_mm: float = 0.0  # Extra map around the sheet, cut off by the printer (standard PDFs)
+    font: str = fonts.DEFAULT_FONT  # Bundled family for the city title (and all text in standard style)
+    line_font: str = DEFAULT_LINE_FONT  # Stroke font of the small plotter text lines
+    title_fill: str = "outline"  # Plotter city title: 'outline', 'hatch' or 'solid'
 
     def fill_mode(self, kind):
         """Fill mode ('hatch' or 'concentric') for 'water' or 'parks'."""
@@ -586,52 +595,84 @@ def text_box(extent, baseline, size_pt):
     return box(extent[0], top, extent[1], bottom)
 
 
-def _layout(texts, width_mm, height_mm, pen, edits=None):
+@dataclass
+class TextLayout:
+    """Placed poster text in page mm (y down)."""
+
+    strokes: list  # Single-line polylines: stroke-font lines and the divider
+    glyphs: object  # Letter outlines (MultiPolygon) of the lines set in the chosen font
+    boxes: dict  # {key: bounding polygon}
+
+
+def _layout(texts, width_mm, height_mm, pen, edits=None, style="plotter",
+            font=fonts.DEFAULT_FONT, line_font=DEFAULT_LINE_FONT):
     """
     Place poster text as in the raster layout, applying text edits.
 
-    Returns:
-        (polylines, {key: bounding polygon in mm})
+    In standard style every line is set in the chosen font (city Bold, others
+    Regular). For the plotter only the city is (Bold, drawn as outlines); the
+    other lines use the single-line stroke font line_font.
     """
     W, H = width_mm, height_mm
-    polylines, boxes = [], {}
+    strokes, glyphs, boxes = [], [], {}
 
     def text_edit(key):
         return edits.text_edit(key) if edits is not None else None
 
-    def place(key, font, x, y_frac, align="center", bottom_anchor=False):
+    def place(key, x, y_frac, align="center", bottom_anchor=False):
         text, size = texts[key]
         edit = text_edit(key)
         if not text or (edit is not None and edit.hidden):
             return
         dx, dy = (edit.dx, edit.dy) if edit is not None else (0.0, 0.0)
         baseline = H * (1 - y_frac) + dy
-        _, (x0, x1) = text_polylines(text, font, size, 0, 0, align, warn=False)
+        if style == "standard" or key == "city":
+            weight = "Bold" if key == "city" else "Regular"
+            shape = fonts.text_shape(text, font, weight, size, 0, 0, align)
+            x0, x1 = shape.extent
+            if x1 - x0 > W * MAX_TEXT_WIDTH:
+                size *= W * MAX_TEXT_WIDTH / (x1 - x0)
+            if bottom_anchor:
+                baseline -= fonts.load(font, weight).descent * fonts.scale_for(fonts.load(font, weight), size)
+            shape = fonts.text_shape(text, font, weight, size, x + dx, baseline, align)
+            if shape.missing:
+                print(f"⚠ Font {font} cannot draw {''.join(shape.missing)!r} in {text!r}; skipping those characters")
+            if not shape.geom.is_empty:
+                glyphs.append(shape.geom)
+            boxes[key] = shape.box
+            return
+        _, (x0, x1) = text_polylines(text, line_font, size, 0, 0, align, warn=False)
         if x1 - x0 > W * MAX_TEXT_WIDTH:
             size *= W * MAX_TEXT_WIDTH / (x1 - x0)
         if bottom_anchor:
             scale = size * MM_PER_PT * CAP_HEIGHT_PER_EM / (HERSHEY_BASE - HERSHEY_CAP)
             baseline -= (HERSHEY_BOTTOM - HERSHEY_BASE) * scale
-        lines, extent = text_polylines(text, font, size, x + dx, baseline, align)
-        polylines.extend(lines)
+        lines, extent = text_polylines(text, line_font, size, x + dx, baseline, align)
+        strokes.extend(lines)
         boxes[key] = text_box(extent, baseline, size)
 
-    place("city", "futuram", W / 2, CITY_Y)
-    place("country", "futural", W / 2, COUNTRY_Y)
-    place("coords", "futural", W / 2, COORDS_Y)
-    place("attribution", "futural", W * ATTRIBUTION_POS[0], ATTRIBUTION_POS[1], "right", True)
+    place("city", W / 2, CITY_Y)
+    place("country", W / 2, COUNTRY_Y)
+    place("coords", W / 2, COORDS_Y)
+    place("attribution", W * ATTRIBUTION_POS[0], ATTRIBUTION_POS[1], "right", True)
 
     edit = text_edit("divider")
     if edit is None or not edit.hidden:
         dx, dy = (edit.dx, edit.dy) if edit is not None else (0.0, 0.0)
         y = H * (1 - DIVIDER_Y) + dy
         divider = [(W * DIVIDER_X[0] + dx, y), (W * DIVIDER_X[1] + dx, y)]
-        polylines.append(divider)
+        strokes.append(divider)
         boxes["divider"] = LineString(divider).buffer(pen / 2)
-    return polylines, boxes
+    glyph_geom = unary_union(glyphs) if glyphs else MultiPolygon()
+    return TextLayout(strokes, glyph_geom, boxes)
 
 
-def layout_text(texts, width_mm, height_mm, pen, edits=None):
+def text_options(settings):
+    """The _layout keyword arguments a PlotterSettings selects."""
+    return {"style": settings.style, "font": settings.font, "line_font": settings.line_font}
+
+
+def layout_text(texts, width_mm, height_mm, pen, edits=None, **options):
     """
     Place poster text as in the raster layout.
 
@@ -641,20 +682,21 @@ def layout_text(texts, width_mm, height_mm, pen, edits=None):
         width_mm, height_mm: Page size
         pen: Pen width in mm (sets knockout padding)
         edits: Optional poster_edits.Edits (text offsets and hidden lines)
+        options: style, font and line_font, see _layout
 
     Returns:
-        (polylines, knockout polygon)
+        (TextLayout, knockout polygon)
     """
-    polylines, boxes = _layout(texts, width_mm, height_mm, pen, edits)
+    layout = _layout(texts, width_mm, height_mm, pen, edits, **options)
     padding = max(2.0, 3 * pen)
-    knockout = unary_union([b.buffer(padding, join_style="mitre") for b in boxes.values()])
-    return polylines, knockout
+    knockout = unary_union([b.buffer(padding, join_style="mitre") for b in layout.boxes.values()])
+    return layout, knockout
 
 
-def text_boxes(texts, width_mm, height_mm, pen=0.3):
+def text_boxes(texts, width_mm, height_mm, pen=0.3, **options):
     """Default bounding boxes (minx, miny, maxx, maxy in mm) of each text line, without edits."""
-    _, boxes = _layout(texts, width_mm, height_mm, pen)
-    return {key: b.bounds for key, b in boxes.items()}
+    layout = _layout(texts, width_mm, height_mm, pen, **options)
+    return {key: b.bounds for key, b in layout.boxes.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -754,7 +796,8 @@ def _prepare(edges, water, parks, xlim, ylim, texts, settings, edits):
     Project everything onto the page (mm); shared by both output styles.
 
     Returns:
-        dict with page, text_lines, knockout (text block and erase regions),
+        dict with page, text_lines (single-line strokes), text_glyphs (letter
+        outlines), knockout (text block and erase regions),
         roads_by_class ({key: lines in mm}), water and parks (polygons in mm,
         None when missing or hidden)
 
@@ -768,9 +811,11 @@ def _prepare(edges, water, parks, xlim, ylim, texts, settings, edits):
     def hidden(key):
         return edits is not None and edits.layer_hidden(key)
 
-    print("Laying out stroke text...")
-    text_lines, knockout = layout_text(texts, W, settings.height_mm, pen, edits)
-    text_lines = to_polylines(MultiLineString(text_lines).intersection(box(0, 0, W, settings.height_mm)))
+    print("Laying out text...")
+    layout, knockout = layout_text(texts, W, settings.height_mm, pen, edits, **text_options(settings))
+    sheet = box(0, 0, W, settings.height_mm)
+    text_lines = to_polylines(MultiLineString(layout.strokes).intersection(sheet))
+    text_glyphs = layout.glyphs.intersection(sheet) if not layout.glyphs.is_empty else layout.glyphs
     if edits is not None:
         # Erase regions clear the map like the text block does (text itself stays)
         knockout = unary_union([knockout, edits.erase_area(W, settings.height_mm)])
@@ -798,11 +843,34 @@ def _prepare(edges, water, parks, xlim, ylim, texts, settings, edits):
     return {
         "page": page,
         "text_lines": text_lines,
+        "text_glyphs": text_glyphs,
         "knockout": knockout,
         "roads_by_class": roads_by_class,
         "water": areas(water, "water"),
         "parks": areas(parks, "parks"),
     }
+
+
+def title_strokes(glyphs, settings):
+    """
+    Pen strokes for letters drawn from a font: every outer and counter edge,
+    plus the fill settings.title_fill asks for ('hatch' or 'solid').
+    """
+    if glyphs is None or glyphs.is_empty:
+        return []
+    pen = settings.pen_width
+    strokes = [p for p in to_polylines(glyphs) if len(p) >= 2]
+    if settings.title_fill == "hatch":
+        # Inset by a pen width: the line ends stop where the outline's ink begins
+        strokes += hatch(glyphs.buffer(-pen), settings.hatch_spacing, PARKS_HATCH_ANGLE)
+    elif settings.title_fill == "solid":
+        strokes += concentric(glyphs, pen, pen, start=pen)
+        # Where the insets from both sides meet, slivers thinner than a pen stay open;
+        # tracing each sliver's edge once closes it
+        ink = unary_union([LineString(p).buffer(pen / 2, quad_segs=4) for p in strokes])
+        rest = glyphs.difference(ink).buffer(-pen / 20).buffer(pen / 20)
+        strokes += [p for p in to_polylines(rest) if len(p) >= 2]
+    return strokes
 
 
 def render(output_file, edges, water, parks, xlim, ylim, theme, texts, settings, edits=None):
@@ -846,7 +914,7 @@ def render(output_file, edges, water, parks, xlim, ylim, theme, texts, settings,
     entries = [("water", theme["water"], water_lines), ("parks", theme["parks"], parks_lines)]
     for key, _, _ in reversed(ROAD_CLASSES):
         entries.append((key, theme[key], road_strokes.get(key, [])))
-    entries.append(("text", theme["text"], m["text_lines"]))
+    entries.append(("text", theme["text"], m["text_lines"] + title_strokes(m["text_glyphs"], settings)))
 
     print(f"Writing plotter SVG ({W:g} × {H:g} mm, pen {pen:g} mm)...")
     write_svg(output_file, build_layers(entries), settings)
@@ -900,7 +968,10 @@ def standard_shapes(edges, water, parks, xlim, ylim, theme, texts, settings, edi
         polylines = to_polylines(merge_lines(cut(lines.intersection(m["page"]))))
         if polylines:
             shapes.append(Shape(key, theme[key], polylines, road_width_mm(key, W, H)))
-    if m["text_lines"]:
+    glyphs = m["text_glyphs"]
+    if glyphs is not None and not glyphs.is_empty:
+        shapes.append(Shape("text", theme["text"], [r for r in to_polylines(glyphs) if len(r) >= 3]))
+    if m["text_lines"]:  # The divider (and any stroke-font line)
         shapes.append(Shape("text", theme["text"], m["text_lines"], pen))
     return shapes
 
@@ -924,7 +995,13 @@ def write_standard_svg(output_file, shapes, width_mm, height_mm, bleed_mm=0.0):
         "height": f"{_fmt(height_mm + 2 * b)}mm",
         "viewBox": f"{_fmt(-b)} {_fmt(-b)} {_fmt(width_mm + 2 * b)} {_fmt(height_mm + 2 * b)}",
     })
+    ids = set()
     for shape in shapes:
+        gid, n = shape.key, 1
+        while gid in ids:  # Text has a filled and a stroked part
+            n += 1
+            gid = f"{shape.key}-{n}"
+        ids.add(gid)
         if shape.width is None:
             style = {"fill": shape.color, "fill-rule": "evenodd", "stroke": "none"}
         else:
@@ -933,7 +1010,7 @@ def write_standard_svg(output_file, shapes, width_mm, height_mm, bleed_mm=0.0):
                 "stroke-linecap": "round", "stroke-linejoin": "round",
             }
         g = ET.SubElement(root, f"{{{SVG_NS}}}g", {
-            "id": shape.key,
+            "id": gid,
             f"{{{INKSCAPE_NS}}}groupmode": "layer",
             f"{{{INKSCAPE_NS}}}label": shape.key,
             "data-key": shape.key,
@@ -992,7 +1069,7 @@ def render_standard(output_file, edges, water, parks, xlim, ylim, theme, texts, 
     theme's background colour, roads as lines of their real width, no hatching.
     Writes a PDF when output_file ends in .pdf, an SVG otherwise.
 
-    Same arguments as render; the pen width only sets the text stroke.
+    Same arguments as render; the pen width only sets the divider stroke.
     """
     W, H = settings.width_mm, settings.height_mm
     shapes = standard_shapes(edges, water, parks, xlim, ylim, theme, texts, settings, edits)

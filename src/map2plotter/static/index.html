@@ -134,7 +134,30 @@
                 <label>Country name<input name="display_country" placeholder="As loaded" autocomplete="off"></label>
                 <label>Country line<input name="country_label" placeholder="Same as name" autocomplete="off"></label>
               </div>
-              <p class="hint">Drawn with a single-stroke pen font. Accents are simplified; scripts it can't draw, such as CJK, are left out. Drag a line on the sheet to move it.</p>
+              <div class="row">
+                <label>Font
+                  <select name="font"><option value="Roboto" selected>Roboto</option></select>
+                </label>
+                <label class="plotter-only">City fill
+                  <select name="title_fill">
+                    <option value="outline" selected>Outline only</option>
+                    <option value="hatch">Hatch</option>
+                    <option value="solid">Solid</option>
+                  </select>
+                </label>
+              </div>
+              <label class="plotter-only">Small text pen font
+                <select name="line_font">
+                  <option value="futural" selected>Sans (futural)</option>
+                  <option value="futuram">Sans, double stroke (futuram)</option>
+                  <option value="rowmans">Serif (rowmans)</option>
+                  <option value="rowmand">Serif, double stroke (rowmand)</option>
+                  <option value="timesr">Times (timesr)</option>
+                  <option value="scripts">Script (scripts)</option>
+                  <option value="gothiceng">Gothic (gothiceng)</option>
+                </select>
+              </label>
+              <p class="hint" id="font-hint"></p>
             </div>
           </details>
 

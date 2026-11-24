@@ -222,6 +222,15 @@ function selectTheme(id) {
   save(formValues(customizeForm));
 }
 
+async function loadFonts() {
+  const res = await fetch("/api/fonts");
+  const { fonts, default: fallback } = await res.json();
+  const select = customizeForm.elements.font;
+  select.replaceChildren(...fonts.map((name) => new Option(name, name)));
+  const wanted = loadSaved().font;
+  select.value = fonts.includes(wanted) ? wanted : fallback;
+}
+
 async function loadThemes() {
   const res = await fetch("/api/themes");
   const themes = await res.json();
@@ -322,7 +331,7 @@ function renderPens() {
 function recolor() {
   for (const g of $("preview-svg").querySelectorAll("g[data-key]")) {
     const color = state.pens[g.dataset.key];
-    // Standard mode fills the background, water and parks; everything else (and every plotter path) is a stroke
+    // Standard mode fills the background, water, parks and letters; everything else (and every plotter path) is a stroke
     const fill = g.getAttribute("fill");
     if (color) g.style[fill && fill !== "none" ? "fill" : "stroke"] = color;
     g.style.display = editor.layerHidden(g.dataset.key) ? "none" : "";
@@ -415,6 +424,7 @@ async function loadMap(e) {
     ...values,
     theme: customizeForm.elements.theme.value,
     style: customizeForm.elements.style.value,
+    ...textOptions(),
   });
   if (res.status === 422) {
     showErrors(locationForm, locationBanner, data?.errors || {});
@@ -571,6 +581,12 @@ function offerReload() {
 
 let layoutTimer = null;
 
+/** The font options (text boxes and the first preview depend on them). */
+function textOptions() {
+  const { font, line_font, title_fill } = customizeForm.elements;
+  return { font: font.value, line_font: line_font.value, title_fill: title_fill.value };
+}
+
 async function refreshLayout() {
   if (!state.loaded) return;
   const values = formValues(customizeForm);
@@ -578,6 +594,8 @@ async function refreshLayout() {
     display_city: values.display_city,
     display_country: values.display_country,
     country_label: values.country_label,
+    style: values.style,
+    ...textOptions(),
   });
   if (res.ok) {
     zoom.setPage(data.width, data.height);
@@ -603,7 +621,7 @@ function customizeChanged(e) {
   if (e?.target?.closest?.("#pens, .pen-presets")) return;
   save(formValues(customizeForm));
   if (["all_themes", "bleed"].includes(e?.target?.name)) return;  // export-only options
-  if (["display_city", "display_country", "country_label"].includes(e?.target?.name)) {
+  if (["display_city", "display_country", "country_label", "font", "line_font"].includes(e?.target?.name)) {
     clearTimeout(layoutTimer);
     layoutTimer = setTimeout(refreshLayout, PREVIEW_DEBOUNCE);
   }
@@ -760,6 +778,14 @@ function updateStyleHint() {
   updatePrintSize();
   $("style-hint").textContent = STYLE_HINTS[style] || "";
   exportPdfBtn.hidden = style !== "standard";  // PDF for print shops; the plotter needs SVG
+  // Text options for pen paths only: greyed out (value kept) in standard mode
+  for (const label of customizeForm.querySelectorAll(".plotter-only")) {
+    label.classList.toggle("off", style === "standard");
+    for (const el of label.querySelectorAll("select, input")) el.disabled = style === "standard";
+  }
+  $("font-hint").textContent = style === "standard"
+    ? "Every line is set in the font, the city in bold. Characters it can't draw, such as CJK, are left out. Drag a line on the sheet to move it."
+    : "The pen traces the outline of the city in the font's bold; the smaller lines use a single-stroke pen font. Characters a font can't draw, such as CJK, are left out. Drag a line on the sheet to move it.";
   for (const row of $("pens").children) if (row.dataset.key === "bg") row.hidden = style !== "standard";
 }
 customizeForm.elements.all_themes.addEventListener("change", () => save(formValues(customizeForm)));
@@ -769,6 +795,7 @@ for (const radio of customizeForm.elements.style) {
     save(formValues(customizeForm));
     updateStyleHint();
     updatePlace();
+    refreshLayout();  // Standard mode sets the small lines in the font: other boxes
     if (state.loaded) schedulePreview(0);
   });
 }
@@ -815,5 +842,5 @@ applyValues(customizeForm, saved);
 updateStyleHint();
 updateCustomServerVisibility();
 updatePlace();
-Promise.all([loadThemes(), loadServers()]).then(restore);
+Promise.all([loadThemes(), loadServers(), loadFonts()]).then(restore);
 loadHistory();

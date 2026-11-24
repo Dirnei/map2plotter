@@ -142,6 +142,7 @@ a { color: var(--accent); }
 
 #customize-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 #customize-fields:disabled .section { opacity: 0.45; }
+.plotter-only.off { opacity: 0.45; }
 .section[hidden] { display: none; }
 
 .section { border-bottom: 1px solid var(--line); }

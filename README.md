@@ -49,6 +49,7 @@ To stop it: `docker compose down`. To update to the newest version: `docker comp
 2. **Customize**:
    - **Pens**: one colour per element (water, parks, each road class, text). Elements with the same colour share a pen. Start from a theme, or use a single black pen.
    - **Fills**: pen width, hatched or contour fill for water and parks, and line spacing.
+   - **Text**: font, city fill and the pen font of the small lines.
    - **Edit the preview**: erase parts of the map, drag the text, hide lines.
 3. **Export poster** writes the SVG to `posters/`.
 
@@ -56,7 +57,7 @@ To stop it: `docker compose down`. To update to the newest version: `docker comp
 
 - Every colour is its own Inkscape layer: plot one pen, swap it, plot the next.
 - Paths are already sorted to keep pen-up travel short. [vpype](https://github.com/abey79/vpype) can optimise further, and keeps the layers: `vpype read poster.svg linemerge linesort write optimized.svg`.
-- Text uses a single-line pen font that covers Latin script only. Other characters are skipped.
+- The city name is plotted as the outline of one of nine bundled fonts (optionally hatched or filled solid); the small lines use a single-line pen font. Fonts cover Latin script only. Other characters are skipped.
 - `noir`, `blueprint`, `emerald`, `neon_cyberpunk` and `midnight_blue` have light pens, made for dark paper.
 
 ## Command line

@@ -27,7 +27,7 @@ from tqdm import tqdm
 
 from . import USER_AGENT
 from . import edits as poster_edits
-from . import osm_cache, overpass, paths, plotter
+from . import fonts, osm_cache, overpass, paths, plotter
 from .colors import THEME_COLOR_KEYS, parse_color_overrides
 from .osm_cache import CacheError, NotCachedError, cache_get, cache_set
 
@@ -488,8 +488,12 @@ Examples:
   # Re-render from cached data only (no downloads)
   map2plotter -c "Venice" -C "Italy" -d 3000 --cache-only -o venice.svg
 
-  # List themes
+  # Playfair Display title, filled solid by the pen
+  map2plotter -c "Venice" -C "Italy" -d 3000 --font "Playfair Display" --title-fill solid
+
+  # List themes and fonts
   map2plotter --list-themes
+  map2plotter --list-fonts
 
 Options:
   --city, -c        City name (required)
@@ -509,6 +513,9 @@ Options:
   --water-spacing   Line spacing for water in mm (default: hatch spacing)
   --parks-spacing   Line spacing for parks in mm (default: hatch spacing)
   --water-outline   Stroke the outline of water areas
+  --font            Font family for the text (default: Roboto); --list-fonts lists them
+  --line-font       Single-line pen font for small plotter text (default: futural)
+  --title-fill      Plotter city title fill: outline, hatch or solid (default: outline)
   --cache-only      Never download map data or geocode; fail if not cached
   --output, -o      Write the poster to this .svg file
   --edits           JSON edit list (erase regions, text offsets, hidden layers)
@@ -704,6 +711,29 @@ Examples:
              "print shop trims it off), e.g. 594 × 841 mm becomes 600 × 847 mm (default: 3; 0 for none)",
     )
     parser.add_argument(
+        "--font",
+        default=fonts.DEFAULT_FONT,
+        help=f"Font family for the poster text (default: {fonts.DEFAULT_FONT}); see --list-fonts. Plotter "
+             "posters draw the city in it as letter outlines, standard posters set every line in it",
+    )
+    parser.add_argument(
+        "--list-fonts", action="store_true", help="List the bundled font families"
+    )
+    parser.add_argument(
+        "--line-font",
+        choices=plotter.LINE_FONTS,
+        default=plotter.DEFAULT_LINE_FONT,
+        help="Single-line pen font for the small plotter text: country, coordinates and credit "
+             f"(default: {plotter.DEFAULT_LINE_FONT})",
+    )
+    parser.add_argument(
+        "--title-fill",
+        choices=plotter.TITLE_FILLS,
+        default="outline",
+        help="Inside the outlined plotter city title: 'outline' (nothing), 'hatch' (lines at the hatch "
+             "spacing) or 'solid' (contours one pen width apart) (default: outline)",
+    )
+    parser.add_argument(
         "--cache-only",
         action="store_true",
         help="Never download map data or geocode; fail if the data is not cached",
@@ -744,6 +774,10 @@ def main(argv=None):
         list_themes()
         sys.exit(0)
 
+    if args.list_fonts:
+        print("\n".join(fonts.font_families()))
+        sys.exit(0)
+
     # Validate required arguments
     if not args.city or not args.country:
         print("Error: --city and --country are required.\n")
@@ -773,6 +807,11 @@ def main(argv=None):
         if value is not None and value < args.pen_width:
             print(f"Error: {flag} ({value}) must not be less than --pen-width ({args.pen_width}).")
             sys.exit(1)
+    try:
+        font = fonts.resolve_family(args.font)
+    except fonts.FontError as e:
+        print(f"Error: --font: {e}")
+        sys.exit(1)
     plotter_settings = plotter.PlotterSettings(
         args.width, args.height, args.pen_width, hatch_spacing,
         water_fill=args.water_fill,
@@ -781,6 +820,9 @@ def main(argv=None):
         parks_spacing=args.parks_spacing,
         water_outline=args.water_outline,
         style=args.style,
+        font=font,
+        line_font=args.line_font,
+        title_fill=args.title_fill,
     )
 
     if args.output:
