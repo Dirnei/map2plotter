@@ -621,3 +621,20 @@ def test_standard_svg_keeps_text_block_and_hidden_layers(tmp_path):
             continue
         for pts in _subpaths(g.find(f"{SVG}path").get("d")):
             assert not LineString(pts).intersects(inner), g.get("data-key")
+
+
+def test_standard_svg_paper_and_parks_under_water(tmp_path):
+    root = _render_standard(tmp_path)
+    groups = root.findall(f"{SVG}g")
+    assert groups[0].get("data-key") == "bg" and groups[0].get("fill") == THEME["bg"]
+    order = [g.get("data-key") for g in groups]
+    assert order.index("parks") < order.index("water")  # Water painted over parks
+
+
+def test_standard_pdf_written(tmp_path):
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    out = tmp_path / "poster.pdf"
+    ps.render_standard(out, roads, water, parks, xlim, ylim, THEME, TEXTS, ps.PlotterSettings(210, 297, 0.3, 0.3))
+    data = out.read_bytes()
+    assert data.startswith(b"%PDF-") and b"/Type /Page" in data
+    assert b"/MediaBox [ 0 0 595.2756 841.8898 ]" in data  # A4 in points

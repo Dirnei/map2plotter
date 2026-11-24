@@ -20,6 +20,7 @@ const customizeBanner = $("customize-banner");
 const loadBtn = $("load");
 const loadStatusEl = $("load-status");
 const exportBtn = $("export");
+const exportPdfBtn = $("export-pdf");
 const exportStatusEl = $("export-status");
 const cancelBtn = $("cancel");
 const jobEl = $("job");
@@ -45,7 +46,9 @@ const serverStatusEl = $("server-status");
 
 const PREVIEW_DEBOUNCE = 500;  // ms
 const PENS_KEY = "map2plotter-pens-v1";
-const PEN_ELEMENTS = [...LAYERS, ["text", "Text"]];
+// "bg" is the paper colour of standard posters: shown in standard mode only, never a pen
+const PEN_ELEMENTS = [["bg", "Background"], ...LAYERS, ["text", "Text"]];
+const NO_TOGGLE = new Set(["bg", "text"]);
 const TOOL_KEYS = { m: "move", r: "rect", f: "free", s: "select", h: "pan" };
 const themeColors = new Map();  // theme id -> {key: colour}
 
@@ -117,15 +120,16 @@ function updatePlace() {
   const loc = state.loaded;
   const typed = locationValues();
   app.dataset.loaded = String(Boolean(loc));
+  updatePrintSize();
   customizeFields.disabled = !loc;
-  exportBtn.disabled = !loc || Boolean(state.mainJob);
+  exportBtn.disabled = exportPdfBtn.disabled = !loc || Boolean(state.mainJob);
   $("mode-summary").textContent = loc
     ? `${loc.city}, ${loc.country}`
     : "No map loaded";
   $("mode-summary").dataset.detail = loc ? `${loc.width} × ${loc.height} mm, ${formatRadius(loc.distance)} radius` : "";
   const standard = customizeForm.elements.style.value === "standard";
   // The city is already in the top bar
-  $("place-meta").textContent = loc ? `${loc.width} × ${loc.height} mm, ${standard ? "standard SVG" : "plotter"}` : "";
+  $("place-meta").textContent = loc ? `${loc.width} × ${loc.height} mm, ${standard ? "standard" : "plotter"}` : "";
   loadBtn.textContent = loc && sameArea(loc, typed) ? "Reload map" : "Load map";
   for (const chip of document.querySelectorAll(".chip[data-size]")) {
     const size = chip.dataset.size.split("x").map(Number);
@@ -259,7 +263,7 @@ function pensFromTheme(themeId) {
 }
 
 function penCount() {
-  const visible = PEN_ELEMENTS.filter(([key]) => key === "text" || !editor.layerHidden(key));
+  const visible = PEN_ELEMENTS.filter(([key]) => key !== "bg" && (key === "text" || !editor.layerHidden(key)));
   return new Set(visible.map(([key]) => state.pens[key])).size;
 }
 
@@ -272,7 +276,7 @@ function renderPens() {
       row.dataset.key = key;
       const color = document.createElement("input");
       color.type = "color";
-      color.setAttribute("aria-label", `${label} pen colour`);
+      color.setAttribute("aria-label", key === "bg" ? "Background colour" : `${label} pen colour`);
       color.addEventListener("input", () => {
         state.pens[key] = color.value.toLowerCase();
         savePens();
@@ -283,7 +287,7 @@ function renderPens() {
       name.className = "pen-name";
       name.textContent = label;
       row.append(color, name);
-      if (key !== "text") {
+      if (!NO_TOGGLE.has(key)) {
         const toggle = document.createElement("label");
         toggle.className = "switch";
         toggle.title = `Draw ${label.toLowerCase()}`;
@@ -299,6 +303,7 @@ function renderPens() {
   }
   for (const row of list.children) {
     const key = row.dataset.key;
+    if (key === "bg") row.hidden = customizeForm.elements.style.value !== "standard";
     row.querySelector('input[type="color"]').value = state.pens[key] || "#000000";
     const box = row.querySelector('input[type="checkbox"]');
     if (box) {
@@ -317,7 +322,7 @@ function renderPens() {
 function recolor() {
   for (const g of $("preview-svg").querySelectorAll("g[data-key]")) {
     const color = state.pens[g.dataset.key];
-    // Standard SVGs fill water and parks; everything else (and every plotter path) is a stroke
+    // Standard mode fills the background, water and parks; everything else (and every plotter path) is a stroke
     const fill = g.getAttribute("fill");
     if (color) g.style[fill && fill !== "none" ? "fill" : "stroke"] = color;
     g.style.display = editor.layerHidden(g.dataset.key) ? "none" : "";
@@ -385,7 +390,8 @@ function finishMainJob(job) {
   } else {
     setStatusText(exportStatusEl, job.status, "Exporting");
     if (job.status === "succeeded") {
-      jobTitleEl.textContent = job.files.length === 1 ? "Exported 1 SVG" : `Exported ${job.files.length} SVGs`;
+      const kind = job.files.every((f) => f.toLowerCase().endsWith(".pdf")) ? "PDF" : "SVG";
+      jobTitleEl.textContent = job.files.length === 1 ? `Exported 1 ${kind}` : `Exported ${job.files.length} ${kind}s`;
       logEl.hidden = true;
     }
     resultsEl.replaceChildren(...job.files.map((name) => posterCard({ name })));
@@ -443,7 +449,7 @@ function showPreview(preview) {
   previewState.classList.remove("error");
   previewState.textContent = state.loaded
     ? `${state.loaded.width} × ${state.loaded.height} mm, ` +
-      (customizeForm.elements.style.value === "standard" ? "the standard SVG as exported" : "the exact pen paths of the export")
+      (customizeForm.elements.style.value === "standard" ? "standard mode as exported" : "the exact pen paths of the export")
     : "";
 }
 
@@ -579,11 +585,24 @@ async function refreshLayout() {
   }
 }
 
+/** "Data format" of the PDF: the sheet plus the bleed on every side, as print shops list it. */
+function updatePrintSize() {
+  const sheet = state.loaded || locationValues();
+  const bleed = Math.max(0, Number(customizeForm.elements.bleed.value) || 0);
+  const fmt = (n) => Number(n.toFixed(2)).toLocaleString();
+  const [w, h] = [Number(sheet.width), Number(sheet.height)];
+  if (!(w > 0 && h > 0)) return;
+  $("print-size").textContent = bleed
+    ? `PDF: ${fmt(w + 2 * bleed)} × ${fmt(h + 2 * bleed)} mm, trimmed to ${fmt(w)} × ${fmt(h)} mm.`
+    : `PDF: ${fmt(w)} × ${fmt(h)} mm, without bleed.`;
+  $("print-meta").textContent = bleed ? `${fmt(bleed)} mm bleed` : "no bleed";
+}
+
 function customizeChanged(e) {
   // Pen colours are applied in the browser; pen visibility goes through the editor's edit list
   if (e?.target?.closest?.("#pens, .pen-presets")) return;
   save(formValues(customizeForm));
-  if (e?.target?.name === "all_themes") return;  // export-only option
+  if (["all_themes", "bleed"].includes(e?.target?.name)) return;  // export-only options
   if (["display_city", "display_country", "country_label"].includes(e?.target?.name)) {
     clearTimeout(layoutTimer);
     layoutTimer = setTimeout(refreshLayout, PREVIEW_DEBOUNCE);
@@ -593,10 +612,10 @@ function customizeChanged(e) {
 
 // --- Export ----------------------------------------------------------------------
 
-async function exportPoster() {
+async function exportPoster(pdf = false) {
   clearErrors(customizeForm, customizeBanner);
   setStatusText(exportStatusEl, "", "");
-  const { res, data } = await postJson("/api/export", customizeValues());
+  const { res, data } = await postJson("/api/export", { ...customizeValues(), pdf });
   if (res.status === 422) {
     showErrors(customizeForm, customizeBanner, data?.errors || {});
     return;
@@ -647,7 +666,9 @@ async function restore() {
     placeSection.open = false;
     const saved = loadSavedPens();
     if (saved) {
-      state.pens = saved;
+      // Colours saved before the background existed: take it from the theme
+      const bg = themeColors.get(customizeForm.elements.theme.value)?.bg?.toLowerCase() || "#ffffff";
+      state.pens = { bg, ...saved };
       renderPens();
     } else {
       pensFromTheme(customizeForm.elements.theme.value);
@@ -733,13 +754,16 @@ const STYLE_HINTS = {
 };
 function updateStyleHint() {
   const style = customizeForm.elements.style.value;
-  // Hatching and spacing only exist for pen paths; their values are kept for switching back
-  for (const el of customizeForm.querySelectorAll("[data-plotter-only]")) el.disabled = style === "standard";
-  $("fills-note").hidden = style !== "standard";
+  // Each mode shows its own settings; the other mode's values are kept for switching back
+  $("plotter-options").hidden = style === "standard";
+  $("print-options").hidden = style !== "standard";
+  updatePrintSize();
   $("style-hint").textContent = STYLE_HINTS[style] || "";
-  exportBtn.textContent = style === "standard" ? "Export standard SVG" : "Export SVG";
+  exportPdfBtn.hidden = style !== "standard";  // PDF for print shops; the plotter needs SVG
+  for (const row of $("pens").children) if (row.dataset.key === "bg") row.hidden = style !== "standard";
 }
 customizeForm.elements.all_themes.addEventListener("change", () => save(formValues(customizeForm)));
+customizeForm.elements.bleed.addEventListener("input", updatePrintSize);
 for (const radio of customizeForm.elements.style) {
   radio.addEventListener("change", () => {
     save(formValues(customizeForm));
@@ -764,7 +788,8 @@ $("zoom-fit").addEventListener("click", () => zoom.fit());
 document.addEventListener("keydown", keyDown);
 document.addEventListener("keyup", keyUp);
 window.addEventListener("blur", () => keyUp({ key: " " }));
-exportBtn.addEventListener("click", exportPoster);
+exportBtn.addEventListener("click", () => exportPoster(false));
+exportPdfBtn.addEventListener("click", () => exportPoster(true));
 cancelBtn.addEventListener("click", cancelJob);
 checkServersBtn.addEventListener("click", checkServers);
 $("close-job").addEventListener("click", () => showConsole(false));

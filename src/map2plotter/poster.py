@@ -50,7 +50,7 @@ DEFAULT_WIDTH_MM = 300
 DEFAULT_HEIGHT_MM = 400
 
 
-def generate_output_filename(city, theme_name):
+def generate_output_filename(city, theme_name, ext="svg"):
     """
     Generate unique output filename with city, theme, and datetime.
     """
@@ -59,7 +59,7 @@ def generate_output_filename(city, theme_name):
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     city_slug = city.lower().replace(" ", "_")
-    filename = f"{city_slug}_{theme_name}_{timestamp}.svg"
+    filename = f"{city_slug}_{theme_name}_{timestamp}.{ext}"
     return os.path.join(POSTERS_DIR, filename)
 
 
@@ -91,6 +91,7 @@ def load_theme(theme_name="terracotta"):
         return {
             "name": "Terracotta",
             "description": "Mediterranean warmth - burnt orange and clay tones on cream",
+            "bg": "#F5EDE4",
             "text": "#8B4513",
             "water": "#A8C4C4",
             "parks": "#E8E0D0",
@@ -107,7 +108,7 @@ def load_theme(theme_name="terracotta"):
         print(f"✓ Loaded theme: {theme.get('name', theme_name)}")
         if "description" in theme:
             print(f"  {theme['description']}")
-        # Keep only the pen colours (older themes may still have e.g. 'bg')
+        # Keep only the colours (older themes may still have e.g. 'gradient_color')
         return {k: v for k, v in theme.items() if k in ("name", "description", *THEME_COLOR_KEYS)}
 
 
@@ -338,14 +339,19 @@ def create_plotter_poster(g, water, parks, point, compensated_dist, output_file,
     width_mm, height_mm = plotter_settings.width_mm, plotter_settings.height_mm
     g_proj = ox.project_graph(g)
     edges = ox.graph_to_gdfs(g_proj, nodes=False)
-    crop_xlim, crop_ylim = get_crop_limits(g_proj, point, width_mm / height_mm, compensated_dist)
+    # With a bleed, the fetched area covers the sheet plus the bleed (the map grows slightly instead
+    # of running past the downloaded data); text stays placed on the sheet
+    b = plotter_settings.bleed_mm
+    aspect = (width_mm + 2 * b) / (height_mm + 2 * b)
+    crop_xlim, crop_ylim = get_crop_limits(g_proj, point, aspect, compensated_dist)
 
     texts = plotter.poster_texts(display_city, display_country, *point, width_mm, height_mm)
 
     standard = plotter_settings.style == "standard"
     render = plotter.render_standard if standard else plotter.render
     render(output_file, edges, water, parks, crop_xlim, crop_ylim, THEME, texts, plotter_settings, edits)
-    print(f"✓ Done! {'Standard' if standard else 'Plotter'} SVG saved as {output_file}")
+    kind = os.path.splitext(output_file)[1][1:].upper()
+    print(f"✓ Done! {'Standard' if standard else 'Plotter'} {kind} saved as {output_file}")
 
 
 def create_poster(
@@ -685,6 +691,19 @@ Examples:
              "filled areas and roads at their real width, for screens and printing",
     )
     parser.add_argument(
+        "--pdf",
+        action="store_true",
+        help="With --style standard: write a print-ready PDF at the sheet size instead of an SVG "
+             "(also chosen by an --output ending in .pdf)",
+    )
+    parser.add_argument(
+        "--bleed",
+        type=float,
+        default=3.0,
+        help="Bleed in mm added on every side of a PDF (Beschnittzugabe; the map runs into it and the "
+             "print shop trims it off), e.g. 594 × 841 mm becomes 600 × 847 mm (default: 3; 0 for none)",
+    )
+    parser.add_argument(
         "--cache-only",
         action="store_true",
         help="Never download map data or geocode; fail if the data is not cached",
@@ -768,9 +787,19 @@ def main(argv=None):
         if args.all_themes:
             print("Error: --output cannot be combined with --all-themes.")
             sys.exit(1)
-        if os.path.splitext(args.output)[1].lower() != ".svg":
-            print("Error: --output must be an .svg file.")
+        ext = os.path.splitext(args.output)[1].lower()
+        if ext == ".pdf":
+            args.pdf = True
+        elif ext != ".svg" or args.pdf:
+            print("Error: --output must be an .svg file (or .pdf with --style standard).")
             sys.exit(1)
+    if args.bleed < 0:
+        print("Error: --bleed must not be negative.")
+        sys.exit(1)
+    if args.pdf and args.style != "standard":
+        print("Error: PDF output needs --style standard (plotter output is SVG only).")
+        sys.exit(1)
+    plotter_settings.bleed_mm = args.bleed if args.pdf else 0.0  # Only print PDFs get a bleed
 
     try:
         color_overrides = parse_color_overrides(args.color)
@@ -821,7 +850,7 @@ def main(argv=None):
                 os.makedirs(os.path.dirname(os.path.abspath(output_file)), exist_ok=True)
             else:
                 suffix = f"{theme_name}_standard" if args.style == "standard" else theme_name
-                output_file = generate_output_filename(args.city, suffix)
+                output_file = generate_output_filename(args.city, suffix, "pdf" if args.pdf else "svg")
             create_poster(
                 args.city,
                 args.country,

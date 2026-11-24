@@ -39,7 +39,7 @@
               <span id="mode-label" class="field-label">Mode</span>
               <div class="segmented">
                 <label><input type="radio" name="style" value="plotter" form="customize-form" checked><span>Plotter</span></label>
-                <label><input type="radio" name="style" value="standard" form="customize-form"><span>Standard SVG</span></label>
+                <label><input type="radio" name="style" value="standard" form="customize-form"><span>Standard</span></label>
               </div>
               <p id="style-hint" class="hint">Pen strokes with hatched fills, ready for the plotter.</p>
             </div>
@@ -146,33 +146,46 @@
                   <span class="unit-input"><input name="pen_width" type="number" min="0.01" step="0.05" value="0.3"><span>mm</span></span>
                 </label>
                 <label>Hatch spacing
-                  <span class="unit-input"><input name="hatch_spacing" data-plotter-only type="number" min="0.01" step="0.1" placeholder="= pen"><span>mm</span></span>
+                  <span class="unit-input"><input name="hatch_spacing" type="number" min="0.01" step="0.1" placeholder="= pen"><span>mm</span></span>
                 </label>
               </div>
               <div class="row">
                 <label>Water fill
-                  <select name="water_fill" data-plotter-only>
+                  <select name="water_fill">
                     <option value="hatch" selected>Hatch</option>
                     <option value="concentric">Concentric</option>
                   </select>
                 </label>
                 <label>Water spacing
-                  <span class="unit-input"><input name="water_spacing" data-plotter-only type="number" min="0.01" step="0.1" placeholder="= hatch"><span>mm</span></span>
+                  <span class="unit-input"><input name="water_spacing" type="number" min="0.01" step="0.1" placeholder="= hatch"><span>mm</span></span>
                 </label>
               </div>
               <div class="row">
                 <label>Park fill
-                  <select name="parks_fill" data-plotter-only>
+                  <select name="parks_fill">
                     <option value="hatch" selected>Hatch</option>
                     <option value="concentric">Concentric</option>
                   </select>
                 </label>
                 <label>Park spacing
-                  <span class="unit-input"><input name="parks_spacing" data-plotter-only type="number" min="0.01" step="0.1" placeholder="= hatch"><span>mm</span></span>
+                  <span class="unit-input"><input name="parks_spacing" type="number" min="0.01" step="0.1" placeholder="= hatch"><span>mm</span></span>
                 </label>
               </div>
-              <label class="check"><input name="water_outline" type="checkbox" data-plotter-only> Outline water</label>
-              <p id="fills-note" class="hint" hidden>Standard SVG fills areas solid, so hatching and spacing don't apply. Pen width still sets the text lines.</p>
+              <label class="check"><input name="water_outline" type="checkbox"> Outline water</label>
+            </div>
+          </details>
+
+          <details class="section" id="print-options" open hidden>
+            <summary>
+              <span class="section-title">Print</span>
+              <span class="section-meta" id="print-meta"></span>
+            </summary>
+            <div class="section-body">
+              <label>Bleed on each side
+                <span class="unit-input"><input name="bleed" type="number" min="0" step="0.5" value="3" aria-describedby="print-size"><span>mm</span></span>
+              </label>
+              <p id="print-size" class="hint"></p>
+              <p class="hint">The map runs into the bleed so no white edge shows after trimming. Most print shops ask for 3 mm. Keep text and other important content at least 5 mm inside the sheet edge.</p>
             </div>
           </details>
 
@@ -185,6 +198,7 @@
       <label class="check"><input name="all_themes" type="checkbox" form="customize-form"> One SVG per theme</label>
       <div class="inline-actions">
         <button type="button" id="export" class="wide" disabled>Export SVG</button>
+        <button type="button" id="export-pdf" class="wide" disabled hidden>Export PDF</button>
       </div>
       <span id="export-status" class="status"></span>
     </div>

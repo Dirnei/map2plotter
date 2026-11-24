@@ -7,9 +7,10 @@ shared by the CLI and the web interface.
 
 import re
 
-# Pen colour keys of a theme, which may be overridden (other theme keys are ignored)
+# Colour keys of a theme, which may be overridden (other theme keys are ignored).
+# 'bg' is the paper colour of standard-style posters; the others are pens.
 THEME_COLOR_KEYS = (
-    "text", "water", "parks",
+    "bg", "text", "water", "parks",
     "road_motorway", "road_primary", "road_secondary", "road_tertiary", "road_residential", "road_default",
 )
 _HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")

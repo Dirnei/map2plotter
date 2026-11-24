@@ -1,6 +1,7 @@
 {
   "name": "Blueprint",
   "description": "Classic architectural blueprint - technical drawing aesthetic",
+  "bg": "#1A3A5C",
   "text": "#E8F4FF",
   "water": "#0F2840",
   "parks": "#1E4570",

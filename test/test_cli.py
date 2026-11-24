@@ -13,7 +13,7 @@ from map2plotter import osm_cache
 LAT, LON = 48.0, 11.0
 THEME = {
     "name": "Test",
-    "bg": "#FFFFFF",  # Not a pen colour: ignored (older themes still have it)
+    "bg": "#FFFFFF",  # Paper colour of standard-mode posters
     "text": "#FF0000",
     "gradient_color": "#FFFFFF",
     "water": "#0000FF",
@@ -152,7 +152,8 @@ def test_standard_style(cli):
     out = cli.tmp / "s.svg"
     cli("--style", "standard", "--output", str(out))
     root = ET.parse(out).getroot()
-    assert root.find(f"{SVG_NS}rect") is not None  # Paper background, unlike the plotter SVG
+    bg = root.find(f"{SVG_NS}g[@data-key='bg']")
+    assert bg is not None and bg.get("fill").lower() == "#ffffff"  # The test theme's paper colour
     cli("--style", "standard")
     names = [p.name for p in (cli.tmp / "posters").iterdir()]
     assert len(names) == 1 and names[0].startswith("test_test_standard_")
@@ -160,6 +161,34 @@ def test_standard_style(cli):
 
 def test_invalid_style_rejected(cli):
     assert exit_code(cli, "--style", "raster") == 2
+
+
+def test_standard_pdf(cli):
+    out = cli.tmp / "print.pdf"
+    cli("--style", "standard", "--color", "bg=#102030", "--output", str(out))
+    data = out.read_bytes()
+    assert data.startswith(b"%PDF-")
+    # 300 × 400 mm sheet plus the default 3 mm bleed on every side, trim box on the sheet
+    assert _box(data, "MediaBox") == pytest.approx([0, 0, 306, 406], abs=0.01)
+    assert _box(data, "TrimBox") == pytest.approx([3, 3, 303, 403], abs=0.01)
+    cli("--style", "standard", "--bleed", "0", "--output", str(out))
+    assert _box(out.read_bytes(), "MediaBox") == pytest.approx([0, 0, 300, 400], abs=0.01)
+    cli("--style", "standard", "--pdf")
+    names = [p.name for p in (cli.tmp / "posters").iterdir()]
+    assert len(names) == 1 and names[0].endswith(".pdf")
+
+
+def _box(data, name):
+    """A PDF page box in mm."""
+    import re
+    values = re.search(rf"/{name} \[([^\]]*)\]".encode(), data).group(1).split()
+    return [float(v) * 25.4 / 72 for v in values]
+
+
+@pytest.mark.parametrize("args", [("--bleed", "-1"), ("--pdf",), ("--output", "x.pdf"), ("--style", "standard", "--pdf", "--output", "x.svg")])
+def test_pdf_needs_standard_style(cli, args):
+    assert exit_code(cli, *args) == 1
+    assert cli.calls == []
 
 
 # --- Cache-only ---------------------------------------------------------------
@@ -232,7 +261,6 @@ def test_cache_only_main_exits_nonzero(offline, monkeypatch):
 
 @pytest.mark.parametrize("value, fragment", [
     ("buildings=#000000", "buildings"),
-    ("bg=#000000", "bg"),
     ("gradient_color=#000000", "gradient_color"),
     ("water=blue", "blue"),
     ("water", "KEY=#RRGGBB"),

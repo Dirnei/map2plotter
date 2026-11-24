@@ -77,13 +77,15 @@ Every run writes one SVG to `posters/<city>_<theme>_<timestamp>.svg` (or one per
 | `--width` / `--height` | `-W` / `-H` | Poster size in mm, any size | 300 / 400 |
 | `--theme` | `-t` | Pen colour preset (see [Themes](#themes)) | terracotta |
 | `--all-themes` | | One SVG per theme | |
-| `--color` | | Override one pen colour, e.g. `--color water=#1f5fa8` (repeatable) | |
+| `--color` | | Override one colour, e.g. `--color water=#1f5fa8` (repeatable) | |
 | `--pen-width` | | Pen (stroke) width in mm | 0.3 |
 | `--hatch-spacing` | | Distance between fill lines for water and parks, in mm (≥ pen width) | pen width |
 | `--water-fill` / `--parks-fill` | | `hatch` (parallel lines) or `concentric` (contours following the shape) | hatch |
 | `--water-spacing` / `--parks-spacing` | | Fill line spacing for that area type, in mm (≥ pen width) | `--hatch-spacing` |
 | `--water-outline` | | Also stroke the shoreline of water areas | off |
-| `--style` | | `plotter` (pen paths, hatched fills) or `standard` (an ordinary SVG with filled water and parks and roads at their real width, for screens and printing; the fill options do not apply) | `plotter` |
+| `--style` | | `plotter` (pen paths, hatched fills) or `standard` (filled water and parks on the theme's background colour, roads at their real width, for screens and printing; the fill options do not apply) | `plotter` |
+| `--pdf` | | With `--style standard`: write a one-page vector PDF at the sheet size instead of an SVG, e.g. for a print shop. An `--output` ending in `.pdf` does the same | off |
+| `--bleed` | | Bleed (Beschnittzugabe) in mm added on every side of a PDF. The map runs into it and the print shop trims it off: a 594 × 841 mm sheet becomes a 600 × 847 mm PDF with its TrimBox on the sheet. The map is scaled up slightly to fill it, text stays placed on the sheet | `3` |
 | `--display-city` / `--display-country` | `-dc` / `-dC` | Text on the poster instead of the city/country name | |
 | `--country-label` | | Override the country line | |
 | `--edits` | | Apply an [edit list](#edit-lists) | |
@@ -92,7 +94,7 @@ Every run writes one SVG to `posters/<city>_<theme>_<timestamp>.svg` (or one per
 | `--overpass-url` | | OpenStreetMap server URL, or `auto` | `$OVERPASS_URL` or `auto` |
 | `--list-themes` | | List the themes | |
 
-`--color` keys are `text`, `water`, `parks`, `road_motorway`, `road_primary`, `road_secondary`, `road_tertiary`, `road_residential` and `road_default`.
+`--color` keys are `bg` (background, standard style only), `text`, `water`, `parks`, `road_motorway`, `road_primary`, `road_secondary`, `road_tertiary`, `road_residential` and `road_default`.
 
 ```bash
 # A3 portrait poster for a 0.3 mm fineliner
@@ -146,6 +148,8 @@ The page works in two steps:
 2. **Customize**: pens, labels, pen width, fill modes, line spacing and water outline. Every change re-renders the preview from the loaded data with `--cache-only`, so nothing is downloaded again.
 
 **Pens:** each element (water, parks, each road class, text) gets a colour picker and, for map layers, a *Draw* toggle. Elements with the same colour share one pen and one Inkscape layer, and the list shows how many pens you need. Start from any theme's colours or use *Single pen*. Colour changes apply to the preview at once, without re-rendering, and the export passes them as `--color` options. **Export poster** writes the SVG to `posters/`, optionally one per theme.
+
+**Mode** (in *Place and sheet*): *Plotter* shows and exports pen paths. *Standard* shows and exports an ordinary vector poster: filled water and parks on a *Background* colour (a row in *Layers*), roads at their real width. *Lines and fills* is replaced there by *Print*, which sets the bleed and shows the resulting PDF size. Standard mode can also **Export PDF**: one page of sheet size plus bleed, RGB colours, without crop marks.
 
 Zoom into the preview with **+ / − / Fit** (or the `+`, `-` and `0` keys) and Ctrl + mouse wheel; the preview is vector and stays sharp. Move around with the **Pan** tool or the middle mouse button.
 
@@ -211,6 +215,7 @@ To add a theme, create a JSON file in `src/map2plotter/data/themes/` (then run `
 {
   "name": "My Theme",
   "description": "Description of the theme",
+  "bg": "#FFFFFF",
   "text": "#000000",
   "water": "#1F5FA8",
   "parks": "#2E7D32",
@@ -223,7 +228,7 @@ To add a theme, create a JSON file in `src/map2plotter/data/themes/` (then run `
 }
 ```
 
-Keys that share a colour share a pen. Other keys (such as `bg` in themes from maptoposter) are ignored.
+Keys that share a colour share a pen. `bg` is the paper colour of standard-style posters (the plotter ignores it). Other keys (such as `gradient_color` in themes from maptoposter) are ignored.
 
 ## Project structure
 

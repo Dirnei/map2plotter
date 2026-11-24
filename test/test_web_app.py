@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from map2plotter import web
 
-THEME = {"name": "Noir", "description": "Dark", "bg": "#000000", "text": "#FFFFFF"}  # bg: not a pen colour
+THEME = {"name": "Noir", "description": "Dark", "bg": "#000000", "text": "#FFFFFF", "gradient_color": "#111111"}
 PARIS = {"city": "Paris", "country": "France"}
 
 
@@ -115,7 +115,7 @@ def test_themes_listed(env):
     themes = client.get("/api/themes").json()
     assert [t["id"] for t in themes] == ["noir", "terracotta"]
     assert themes[0]["name"] == "Noir"
-    assert themes[0]["colors"] == {"text": "#FFFFFF"}  # pen colours only
+    assert themes[0]["colors"] == {"bg": "#000000", "text": "#FFFFFF"}  # colours only
 
 
 def test_missing_city_rejected(env):
@@ -150,7 +150,7 @@ def test_location_validation(env, data, field):
     ({"edits": {"hidden_layers": ["buildings"]}}, "edits"),
     ({"colors": {"buildings": "#000000"}}, "colors"),
     ({"colors": {"water": "blue"}}, "colors"),
-    ({"colors": {"bg": "#000000"}}, "colors"),
+    ({"colors": {"gradient_color": "#000000"}}, "colors"),
 ])
 def test_customize_validation(env, data, field):
     _, errors = web.validate_customize(data)
@@ -353,7 +353,19 @@ def test_standard_style_in_preview_and_export(env):
     assert "--style standard" in load["command"]
     plain = client.post("/api/export", json={"theme": "noir"}).json()
     run_to_end(client, plain["id"])
-    assert "--style" not in plain["command"]
+    assert "--style" not in plain["command"] and "--pdf" not in plain["command"]
+    pdf = client.post("/api/export", json={"theme": "noir", "style": "standard", "pdf": True}).json()
+    run_to_end(client, pdf["id"])
+    assert "--style standard" in pdf["command"] and "--pdf" in pdf["command"]
+    assert "--bleed" not in pdf["command"]  # The 3 mm default
+    pdf = client.post("/api/export", json={"theme": "noir", "style": "standard", "pdf": True, "bleed": 5}).json()
+    run_to_end(client, pdf["id"])
+    assert "--bleed 5" in pdf["command"]
+    preview = client.post("/api/preview", json={"theme": "noir", "style": "standard", "bleed": 5}).json()
+    run_to_end(client, preview["id"])
+    assert "--bleed" not in preview["command"] and "--pdf" not in preview["command"]
+    res = client.post("/api/export", json={"theme": "noir", "pdf": True})
+    assert res.status_code == 422 and "pdf" in res.json()["errors"]
     assert client.post("/api/export", json={"style": "raster"}).status_code == 422
     # Fill settings are greyed out in standard mode: neither checked nor passed on
     fills = {"theme": "noir", "pen_width": 1, "water_spacing": 0.5, "water_fill": "concentric", "water_outline": True}
@@ -439,11 +451,12 @@ def test_history_newest_first(env):
         os.utime(path, (now - 100 + i * 10, now - 100 + i * 10))
     (posters / "notes.txt").write_text("ignore")
     (posters / "old.png").write_bytes(b"x")  # from earlier versions: not listed
-    (posters / "old.pdf").write_bytes(b"x")
+    (posters / "d.pdf").write_bytes(b"x")  # Standard-mode PDF
+    os.utime(posters / "d.pdf", (now - 200, now - 200))
     (posters / "old").mkdir()
     (posters / "old" / "z.svg").write_bytes(b"x")
     names = [p["name"] for p in client.get("/api/posters").json()]
-    assert names == ["c.svg", "b.svg", "a.svg"]
+    assert names == ["c.svg", "b.svg", "a.svg", "d.pdf"]
 
 
 def test_poster_served_inline_and_as_download(env):
@@ -458,7 +471,7 @@ def test_poster_served_inline_and_as_download(env):
 
 
 @pytest.mark.parametrize(
-    "name", ["../pyproject.toml", "..%2Fpyproject.toml", "..%5Cpyproject.toml", "notes.txt", "old.png", "old.pdf"],
+    "name", ["../pyproject.toml", "..%2Fpyproject.toml", "..%5Cpyproject.toml", "notes.txt", "old.png", "../x.pdf"],
 )
 def test_unsafe_poster_names_rejected(env, name):
     client, posters, _ = env
@@ -515,7 +528,7 @@ def test_export_passes_only_changed_colors(env):
     client, _, fake_cli = env
     load_paris(client, fake_cli)
     base = web.theme_colors("terracotta")
-    assert "bg" not in base  # pen colours only
+    assert "gradient_color" not in base  # colours only
     colors = {"water": "#1F5FA8"}  # changed; every other pen is the theme's
     job = client.post("/api/export", json={"theme": "terracotta", "colors": colors}).json()
     run_to_end(client, job["id"])

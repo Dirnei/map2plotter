@@ -1,6 +1,7 @@
 {
   "name": "Autumn",
   "description": "Burnt oranges, deep reds, golden yellows - seasonal warmth",
+  "bg": "#FBF7F0",
   "text": "#8B4513",
   "water": "#D8CFC0",
   "parks": "#E8E0D0",

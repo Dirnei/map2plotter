@@ -41,7 +41,7 @@ STATIC_DIR = paths.STATIC_DIR
 CLI_COMMAND = [sys.executable, "-u", "-m", "map2plotter"]
 WORK_DIR = paths.CACHE_DIR / "web"
 
-POSTER_TYPES = {".svg": "image/svg+xml"}  # Plotter SVGs are the only output
+POSTER_TYPES = {".svg": "image/svg+xml", ".pdf": "application/pdf"}  # PDF: standard style only
 PING_INTERVAL = 15  # seconds between SSE keep-alive comments
 KILL_TIMEOUT = 5  # seconds to wait after terminate before killing
 FILL_MODES = ("hatch", "concentric")
@@ -97,6 +97,8 @@ class CustomizeConfig(BaseModel):
     parks_spacing: Optional[float] = None
     water_outline: bool = False
     style: Literal["plotter", "standard"] = "plotter"
+    pdf: bool = False  # Export a PDF instead of an SVG (standard style; previews are always SVG)
+    bleed: float = 3.0  # mm on every side of a PDF (same default as the CLI)
     colors: Optional[dict] = None  # {pen colour key: '#rrggbb'} overrides
     edits: Optional[dict] = None
 
@@ -109,6 +111,11 @@ class CustomizeConfig(BaseModel):
     @classmethod
     def _blank_number(cls, value):
         return None if value == "" else value
+
+    @field_validator("bleed", mode="before")
+    @classmethod
+    def _default_bleed(cls, value):
+        return 3.0 if value in ("", None) else value
 
     @field_validator("theme", mode="before")
     @classmethod
@@ -219,6 +226,11 @@ def validate_customize(data):
                 value = config.pen_width
             if value is not None and value < config.pen_width and name not in errors:
                 errors[name] = f"{label} must not be less than the pen width"
+
+    if config.bleed < 0:
+        errors["bleed"] = "Must not be negative"
+    if config.pdf and config.style != "standard":
+        errors["pdf"] = "PDF export needs the standard mode"
 
     if config.colors:
         try:
@@ -661,6 +673,10 @@ async def export(request: Request):
     if errors:
         return _invalid(errors)
     args = location_args(loc) + customize_args(custom) + ["--cache-only"]
+    if custom.pdf:
+        args.append("--pdf")
+        if custom.bleed != 3.0:
+            args += ["--bleed", _num(custom.bleed)]
     args += _write_edits(custom, "edits-export.json")
     job = await start_job("export", args)
     return job.summary()

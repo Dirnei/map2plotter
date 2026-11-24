@@ -165,6 +165,7 @@ class PlotterSettings:
     parks_spacing: float | None = None  # Defaults to hatch_spacing
     water_outline: bool = False
     style: str = "plotter"  # 'plotter' (pen paths) or 'standard' (filled vector graphic)
+    bleed_mm: float = 0.0  # Extra map around the sheet, cut off by the printer (standard PDFs)
 
     def fill_mode(self, kind):
         """Fill mode ('hatch' or 'concentric') for 'water' or 'parks'."""
@@ -181,7 +182,7 @@ class PlotterSettings:
 # ---------------------------------------------------------------------------
 
 
-def page_transform(geom, xlim, ylim, width_mm):
+def page_transform(geom, xlim, ylim, width_mm, offset=0.0):
     """
     Map geometry from projected metres to page millimetres (y flipped for SVG).
 
@@ -190,12 +191,13 @@ def page_transform(geom, xlim, ylim, width_mm):
         xlim: (xmin, xmax) crop limits in metres
         ylim: (ymin, ymax) crop limits in metres
         width_mm: Page width in mm
+        offset: Page position (mm, both axes) of the crop's top-left corner
 
     Returns:
         Geometry in page millimetres
     """
     s = width_mm / (xlim[1] - xlim[0])
-    matrix = [s, 0, 0, -s, -xlim[0] * s, ylim[1] * s]
+    matrix = [s, 0, 0, -s, -xlim[0] * s + offset, ylim[1] * s + offset]
     if hasattr(geom, "affine_transform"):
         return geom.affine_transform(matrix)
     return affinity.affine_transform(geom, matrix)
@@ -734,7 +736,7 @@ def write_svg(output_file, layers, settings):
 # ---------------------------------------------------------------------------
 
 
-def _polygons_mm(gdf, crs, xlim, ylim, width_mm):
+def _polygons_mm(gdf, crs, xlim, ylim, width_mm, offset=0.0):
     """Reproject, crop and convert polygon features to a single mm geometry."""
     if gdf is None or gdf.empty:
         return None
@@ -743,7 +745,7 @@ def _polygons_mm(gdf, crs, xlim, ylim, width_mm):
         return None
     geoms = polys.geometry.to_crs(crs)
     geoms = shapely.clip_by_rect(geoms.values, xlim[0], ylim[0], xlim[1], ylim[1])
-    geoms = [shapely.make_valid(page_transform(g, xlim, ylim, width_mm)) for g in geoms if not g.is_empty]
+    geoms = [shapely.make_valid(page_transform(g, xlim, ylim, width_mm, offset)) for g in geoms if not g.is_empty]
     return unary_union(geoms) if geoms else None
 
 
@@ -755,16 +757,20 @@ def _prepare(edges, water, parks, xlim, ylim, texts, settings, edits):
         dict with page, text_lines, knockout (text block and erase regions),
         roads_by_class ({key: lines in mm}), water and parks (polygons in mm,
         None when missing or hidden)
+
+    With a bleed, the crop (xlim, ylim) covers the sheet plus the bleed: the map
+    runs from -bleed to size + bleed, while text stays placed on the sheet.
     """
-    W, pen = settings.width_mm, settings.pen_width
-    page = box(0, 0, W, settings.height_mm)
+    W, pen, b = settings.width_mm, settings.pen_width, settings.bleed_mm
+    page = box(-b, -b, W + b, settings.height_mm + b)
+    map_width = W + 2 * b
 
     def hidden(key):
         return edits is not None and edits.layer_hidden(key)
 
     print("Laying out stroke text...")
     text_lines, knockout = layout_text(texts, W, settings.height_mm, pen, edits)
-    text_lines = to_polylines(MultiLineString(text_lines).intersection(page))
+    text_lines = to_polylines(MultiLineString(text_lines).intersection(box(0, 0, W, settings.height_mm)))
     if edits is not None:
         # Erase regions clear the map like the text block does (text itself stays)
         knockout = unary_union([knockout, edits.erase_area(W, settings.height_mm)])
@@ -775,7 +781,7 @@ def _prepare(edges, water, parks, xlim, ylim, texts, settings, edits):
         if hidden(key):
             continue
         geoms = shapely.clip_by_rect(edges.geometry[keys == key].values, xlim[0], ylim[0], xlim[1], ylim[1])
-        lines = [page_transform(g, xlim, ylim, W) for g in geoms if not g.is_empty]
+        lines = [page_transform(g, xlim, ylim, map_width, -b) for g in geoms if not g.is_empty]
         roads_by_class[key] = MultiLineString(
             [ln for g in lines for ln in to_shapely_lines(g)]
         )
@@ -783,7 +789,7 @@ def _prepare(edges, water, parks, xlim, ylim, texts, settings, edits):
     def areas(gdf, key):
         if hidden(key):
             return None
-        geom = _polygons_mm(gdf, edges.crs, xlim, ylim, W)
+        geom = _polygons_mm(gdf, edges.crs, xlim, ylim, map_width, -b)
         if geom is None:
             return None
         geom = geom.intersection(page)
@@ -847,41 +853,27 @@ def render(output_file, edges, water, parks, xlim, ylim, theme, texts, settings,
 
 
 # ---------------------------------------------------------------------------
-# Standard (filled) SVG
+# Standard style (filled vector graphic, as SVG or PDF)
 # ---------------------------------------------------------------------------
 
 STYLES = ("plotter", "standard")
-PAPER_COLOR = "#ffffff"
+PAPER_COLOR = "#ffffff"  # When a theme has no 'bg'
 
 
-def _area_path(geom):
-    """SVG path data for polygon geometry (rings as closed subpaths, holes included)."""
-    parts = []
-    for ring in to_polylines(geom):
-        if len(ring) < 3:
-            continue
-        pts = [f"{_fmt(x)},{_fmt(y)}" for x, y in ring]
-        parts.append(f"M{pts[0]} L{' '.join(pts[1:])} Z")
-    return " ".join(parts)
+@dataclass
+class Shape:
+    """One layer of a standard poster: filled rings or stroked polylines, in page mm."""
+
+    key: str
+    color: str
+    paths: list  # Coordinate lists; closed rings for fills (even-odd), open lines for strokes
+    width: float | None = None  # Stroke width in mm; None for a fill
 
 
-def _lines_path(polylines):
-    """SVG path data for open polylines."""
-    parts = []
-    for poly in polylines:
-        if len(poly) < 2:
-            continue
-        pts = [f"{_fmt(x)},{_fmt(y)}" for x, y in poly]
-        parts.append(f"M{pts[0]} L{' '.join(pts[1:])}")
-    return " ".join(parts)
-
-
-def render_standard(output_file, edges, water, parks, xlim, ylim, theme, texts, settings, edits=None):
+def standard_shapes(edges, water, parks, xlim, ylim, theme, texts, settings, edits=None):
     """
-    Render the poster as an ordinary vector graphic: filled water and parks,
-    roads as lines of their real width, no hatching or pen-path tracing.
-
-    Same arguments as render; the pen width only sets the text stroke.
+    The layers of a standard poster, bottom to top: paper, parks, water, roads
+    (smallest class first, so bigger roads sit on top), text.
     """
     W, H, pen = settings.width_mm, settings.height_mm, settings.pen_width
     m = _prepare(edges, water, parks, xlim, ylim, texts, settings, edits)
@@ -892,56 +884,122 @@ def render_standard(output_file, edges, water, parks, xlim, ylim, theme, texts, 
             return geom
         return geom.difference(knockout)
 
-    water_area = cut(m["water"])
-    parks_area = m["parks"]
-    if parks_area is not None and m["water"] is not None:
-        parks_area = parks_area.difference(m["water"])  # Water wins where they overlap
-    parks_area = cut(parks_area)
-
-    ET.register_namespace("", SVG_NS)
-    ET.register_namespace("inkscape", INKSCAPE_NS)
-    root = ET.Element(f"{{{SVG_NS}}}svg", {
-        "version": "1.1",
-        "width": f"{_fmt(W)}mm",
-        "height": f"{_fmt(H)}mm",
-        "viewBox": f"0 0 {_fmt(W)} {_fmt(H)}",
-    })
-    ET.SubElement(root, f"{{{SVG_NS}}}rect", {"width": _fmt(W), "height": _fmt(H), "fill": PAPER_COLOR})
-
-    def layer(key, d, attrs):
-        if not d:
-            return
-        g = ET.SubElement(root, f"{{{SVG_NS}}}g", {
-            "id": key,
-            f"{{{INKSCAPE_NS}}}groupmode": "layer",
-            f"{{{INKSCAPE_NS}}}label": key,
-            "data-key": key,
-            **attrs,
-        })
-        ET.SubElement(g, f"{{{SVG_NS}}}path", {"d": d})
-
-    def stroke(color, width):
-        return {
-            "fill": "none", "stroke": color, "stroke-width": _fmt(width),
-            "stroke-linecap": "round", "stroke-linejoin": "round",
-        }
-
-    print("Filling water and parks...")
-    for key, area in (("parks", parks_area), ("water", water_area)):
+    b = settings.bleed_mm
+    paper = [(-b, -b), (W + b, -b), (W + b, H + b), (-b, H + b), (-b, -b)]
+    shapes = [Shape("bg", theme.get("bg", PAPER_COLOR), [paper])]
+    # Parks run on under the water instead of being cut along its edge: two fills sharing
+    # an exact edge show a hairline in many viewers and print workflows
+    for key in ("parks", "water"):
+        area = cut(m[key])
         if area is not None and not area.is_empty:
-            layer(key, _area_path(area), {"fill": theme[key], "fill-rule": "evenodd", "stroke": "none"})
-
-    print("Drawing roads...")
-    for key, _, _ in reversed(ROAD_CLASSES):  # Lowest class first, so bigger roads sit on top
+            shapes.append(Shape(key, theme[key], [r for r in to_polylines(area) if len(r) >= 3]))
+    for key, _, _ in reversed(ROAD_CLASSES):
         lines = m["roads_by_class"].get(key)
         if lines is None or lines.is_empty:
             continue
-        lines = cut(lines.intersection(m["page"]))
-        layer(key, _lines_path(to_polylines(merge_lines(lines))), stroke(theme[key], road_width_mm(key, W, H)))
+        polylines = to_polylines(merge_lines(cut(lines.intersection(m["page"]))))
+        if polylines:
+            shapes.append(Shape(key, theme[key], polylines, road_width_mm(key, W, H)))
+    if m["text_lines"]:
+        shapes.append(Shape("text", theme["text"], m["text_lines"], pen))
+    return shapes
 
-    layer("text", _lines_path(m["text_lines"]), stroke(theme["text"], pen))
 
-    print(f"Writing standard SVG ({W:g} × {H:g} mm)...")
+def _path_data(shape):
+    parts = []
+    for poly in shape.paths:
+        pts = [f"{_fmt(x)},{_fmt(y)}" for x, y in poly]
+        parts.append(f"M{pts[0]} L{' '.join(pts[1:])}" + (" Z" if shape.width is None else ""))
+    return " ".join(parts)
+
+
+def write_standard_svg(output_file, shapes, width_mm, height_mm, bleed_mm=0.0):
+    """Write standard-style layers as an SVG, one labelled group (Inkscape layer) per element."""
+    ET.register_namespace("", SVG_NS)
+    ET.register_namespace("inkscape", INKSCAPE_NS)
+    b = bleed_mm
+    root = ET.Element(f"{{{SVG_NS}}}svg", {
+        "version": "1.1",
+        "width": f"{_fmt(width_mm + 2 * b)}mm",
+        "height": f"{_fmt(height_mm + 2 * b)}mm",
+        "viewBox": f"{_fmt(-b)} {_fmt(-b)} {_fmt(width_mm + 2 * b)} {_fmt(height_mm + 2 * b)}",
+    })
+    for shape in shapes:
+        if shape.width is None:
+            style = {"fill": shape.color, "fill-rule": "evenodd", "stroke": "none"}
+        else:
+            style = {
+                "fill": "none", "stroke": shape.color, "stroke-width": _fmt(shape.width),
+                "stroke-linecap": "round", "stroke-linejoin": "round",
+            }
+        g = ET.SubElement(root, f"{{{SVG_NS}}}g", {
+            "id": shape.key,
+            f"{{{INKSCAPE_NS}}}groupmode": "layer",
+            f"{{{INKSCAPE_NS}}}label": shape.key,
+            "data-key": shape.key,
+            **style,
+        })
+        ET.SubElement(g, f"{{{SVG_NS}}}path", {"d": _path_data(shape)})
     tree = ET.ElementTree(root)
     ET.indent(tree)
     tree.write(output_file, encoding="utf-8", xml_declaration=True)
+
+
+def write_standard_pdf(output_file, shapes, width_mm, height_mm, bleed_mm=0.0):
+    """
+    Write standard-style layers as a one-page vector PDF: the sheet (final trimmed
+    format) plus the bleed on every side, with TrimBox and BleedBox set. RGB colours,
+    no crop marks.
+    """
+    from reportlab.lib.colors import HexColor
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas
+    from reportlab.pdfgen.canvas import FILL_EVEN_ODD
+
+    b = bleed_mm
+    full_w, full_h = (width_mm + 2 * b) * mm, (height_mm + 2 * b) * mm
+    c = canvas.Canvas(str(output_file), pagesize=(full_w, full_h), pageCompression=1)
+    c.setCreator("map2plotter")
+    c.setBleedBox((0, 0, full_w, full_h))
+    c.setTrimBox((b * mm, b * mm, (width_mm + b) * mm, (height_mm + b) * mm))
+    # Sheet mm with y down, like the SVG (the bleed is at negative mm); line widths scale along
+    c.translate(b * mm, full_h - b * mm)
+    c.scale(mm, -mm)
+    c.setLineCap(1)
+    c.setLineJoin(1)
+    for shape in shapes:
+        path = c.beginPath()
+        for poly in shape.paths:
+            path.moveTo(*poly[0])
+            for x, y in poly[1:]:
+                path.lineTo(x, y)
+            if shape.width is None:
+                path.close()
+        if shape.width is None:
+            c.setFillColor(HexColor(shape.color))
+            c.drawPath(path, stroke=0, fill=1, fillMode=FILL_EVEN_ODD)  # Holes (islands, ponds) stay open
+        else:
+            c.setStrokeColor(HexColor(shape.color))
+            c.setLineWidth(shape.width)
+            c.drawPath(path, stroke=1, fill=0)
+    c.showPage()
+    c.save()
+
+
+def render_standard(output_file, edges, water, parks, xlim, ylim, theme, texts, settings, edits=None):
+    """
+    Render the poster as an ordinary vector graphic: filled water and parks on the
+    theme's background colour, roads as lines of their real width, no hatching.
+    Writes a PDF when output_file ends in .pdf, an SVG otherwise.
+
+    Same arguments as render; the pen width only sets the text stroke.
+    """
+    W, H = settings.width_mm, settings.height_mm
+    shapes = standard_shapes(edges, water, parks, xlim, ylim, theme, texts, settings, edits)
+    if str(output_file).lower().endswith(".pdf"):
+        b = settings.bleed_mm
+        print(f"Writing standard PDF ({W:g} × {H:g} mm" + (f", {W + 2 * b:g} × {H + 2 * b:g} mm with bleed)..." if b else ")..."))
+        write_standard_pdf(output_file, shapes, W, H, b)
+    else:
+        print(f"Writing standard SVG ({W:g} × {H:g} mm)...")
+        write_standard_svg(output_file, shapes, W, H, settings.bleed_mm)

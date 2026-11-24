@@ -2,7 +2,7 @@
 
 const STORAGE_KEY = "map2plotter-form-v2";  // v2: plotter-only form
 const NUMBER_FIELDS = [
-  "distance", "width", "height", "pen_width", "hatch_spacing", "water_spacing", "parks_spacing",
+  "distance", "width", "height", "pen_width", "hatch_spacing", "water_spacing", "parks_spacing", "bleed",
 ];
 
 // --- Storage (per-viewer convenience only) ---------------------------------
@@ -124,11 +124,17 @@ export function posterCard(poster) {
   preview.href = url;
   preview.target = "_blank";
   preview.rel = "noopener";
-  const img = document.createElement("img");
-  img.src = url;
-  img.alt = poster.name;
-  img.loading = "lazy";
-  preview.append(img);
+  if (poster.name.toLowerCase().endsWith(".pdf")) {
+    preview.classList.add("file");  // Browsers cannot show a PDF as an image
+    preview.textContent = "PDF";
+    preview.setAttribute("aria-label", `Open ${poster.name}`);
+  } else {
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = poster.name;
+    img.loading = "lazy";
+    preview.append(img);
+  }
 
   const name = document.createElement("div");
   name.className = "name";
