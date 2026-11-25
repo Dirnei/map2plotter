@@ -1,6 +1,9 @@
 # map2plotter
 
-Turn any city into a minimalist map poster for your **pen plotter**: a stroke-only SVG in real millimetres, with hatched or contour-filled water and parks, single-line text, and one Inkscape layer per pen colour. Design it in your browser, then plot it.
+Turn any city into a minimalist map poster, designed in your browser at its real size in millimetres:
+
+- **For your pen plotter:** a stroke-only SVG with hatched or contour-filled water and parks, outlined or single-line text, and one Inkscape layer per pen colour.
+- **For printing:** a filled vector SVG or a print-ready PDF with bleed, at any size from A4 to A0, to print yourself or send to a print shop.
 
 > **Based on [maptoposter](https://github.com/originalankur/maptoposter)** by Ankur Gupta and its contributors, which is no longer maintained. map2plotter continues it under the same [MIT license](LICENSE).
 
@@ -24,7 +27,7 @@ map2plotter runs in [Docker](https://www.docker.com/), so you don't need to inst
        ports:
          - "127.0.0.1:8000:8000"
        volumes:
-         - ./posters:/app/posters   # your finished SVGs
+         - ./posters:/app/posters   # your finished SVGs and PDFs
          - ./cache:/app/cache       # downloaded map data, reused next time
        restart: unless-stopped
    ```
@@ -39,19 +42,22 @@ map2plotter runs in [Docker](https://www.docker.com/), so you don't need to inst
 
 5. **Open <http://localhost:8000>** in your browser. (If port 8000 is already in use, change the first `8000` in `compose.yaml`, e.g. to `8080`, and open that port instead.)
 
-Enter a city, press **Load map**, pick your pens and fills on the live preview, and press **Export poster**. The SVG appears in the `posters` folder, ready for your plotter software or Inkscape.
+Enter a city, press **Load map**, pick your colours on the live preview, and export. The file appears in the `posters` folder: an SVG for your plotter software or Inkscape, or a PDF for printing.
 
 To stop it: `docker compose down`. To update to the newest version: `docker compose pull && docker compose up -d`.
 
 ## Using the web interface
 
-1. **Location**: city and country, how much of the city to show (distance), and the paper size in mm.
+1. **Place and sheet**: city and country, how much of the city to show (map radius), and the sheet size in mm, with one-click A4 to A0 sizes. Choose the **mode**:
+   - **Plotter**: pen paths only, for a pen plotter.
+   - **Standard**: an ordinary poster with filled water and parks on a background colour, roads at their real width, for screens and printing.
 2. **Customize**:
-   - **Pens**: one colour per element (water, parks, each road class, text). Elements with the same colour share a pen. Start from a theme, or use a single black pen.
-   - **Fills**: pen width, hatched or contour fill for water and parks, and line spacing.
-   - **Text**: font, city fill and the pen font of the small lines.
+   - **Layers**: one colour per element (water, parks, each road class, text, and the background in standard mode). In plotter mode, elements with the same colour share a pen. Start from a theme, or use a single black pen.
+   - **Lines and fills** (plotter): pen width, hatched or contour fill for water and parks, and line spacing.
+   - **Print** (standard): the bleed added around the PDF, and the resulting PDF size.
+   - **Text**: font, and in plotter mode the city fill and the pen font of the small lines.
    - **Edit the preview**: erase parts of the map, drag the text, hide lines.
-3. **Export poster** writes the SVG to `posters/`.
+3. **Export SVG** writes the poster to `posters/`. In standard mode, **Export PDF** writes the print file.
 
 ## Plotting tips
 
@@ -60,12 +66,19 @@ To stop it: `docker compose down`. To update to the newest version: `docker comp
 - The city name is plotted as the outline of one of nine bundled fonts (optionally hatched or filled solid); the small lines use a single-line pen font. Fonts cover Latin script only. Other characters are skipped.
 - `noir`, `blueprint`, `emerald`, `neon_cyberpunk` and `midnight_blue` have light pens, made for dark paper.
 
+## Printing tips
+
+- Export a PDF in **standard** mode. It has one page at the sheet size plus the bleed (3 mm by default) on every side, with the trim size set, so a print shop can use it as-is: an A2 sheet (420 × 594 mm) becomes a 426 × 600 mm PDF.
+- The map runs into the bleed and is trimmed off with it; the text stays where you placed it on the sheet.
+- Everything is vector: text is converted to shapes, so no fonts need to be embedded, and the poster stays sharp at any size.
+
 ## Command line
 
 The same image also runs the command-line tool. In your folder:
 
 ```bash
 docker compose run --rm map2plotter -c "Venice" -C "Italy" -d 3000 -W 297 -H 420
+docker compose run --rm map2plotter -c "Venice" -C "Italy" -d 3000 -W 420 -H 594 --style standard --pdf
 docker compose run --rm map2plotter --help
 ```
 
