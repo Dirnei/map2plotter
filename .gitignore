@@ -1,6 +1,7 @@
-# Map data cache and generated posters
+# Map data cache, generated posters and ICC profiles (copyrighted, never committed)
 cache/
 posters/
+profiles/
 
 # Virtual environments
 env/

@@ -29,6 +29,7 @@ map2plotter runs in [Docker](https://www.docker.com/), so you don't need to inst
        volumes:
          - ./posters:/app/posters   # your finished SVGs and PDFs
          - ./cache:/app/cache       # downloaded map data, reused next time
+         - ./profiles:/app/profiles # your print shop's ICC profiles (optional)
        restart: unless-stopped
    ```
 
@@ -54,7 +55,7 @@ To stop it: `docker compose down`. To update to the newest version: `docker comp
 2. **Customize**:
    - **Layers**: one colour per element (water, parks, each road class, text, and the background in standard mode). In plotter mode, elements with the same colour share a pen. Start from a theme, or use a single black pen.
    - **Lines and fills** (plotter): pen width, hatched or contour fill for water and parks, and line spacing.
-   - **Print** (standard): the bleed added around the PDF, and the resulting PDF size.
+   - **Print** (standard): the bleed around the PDF, the safety margin for text, the colour profile (RGB, or CMYK with your print shop's ICC profile), and optional cut and safety lines on the preview.
    - **Text**: font, and in plotter mode the city fill and the pen font of the small lines.
    - **Edit the preview**: erase parts of the map, drag the text, hide lines.
 3. **Export SVG** writes the poster to `posters/`. In standard mode, **Export PDF** writes the print file.
@@ -71,6 +72,9 @@ To stop it: `docker compose down`. To update to the newest version: `docker comp
 - Export a PDF in **standard** mode. It has one page at the sheet size plus the bleed (3 mm by default) on every side, with the trim size set, so a print shop can use it as-is: an A2 sheet (420 × 594 mm) becomes a 426 × 600 mm PDF.
 - The map runs into the bleed and is trimmed off with it; the text stays where you placed it on the sheet.
 - Everything is vector: text is converted to shapes, so no fonts need to be embedded, and the poster stays sharp at any size.
+- **CMYK:** put your print shop's ICC profile (for example `ISOcoated_v2_300_eci.icc`) into the `profiles` folder, or upload it in the *Print* section, and choose it as the colour profile. The PDF then uses CMYK colours made for that profile, keeps to its ink limit, prints black and grey text and lines in black ink only, and carries the profile for the shop's checks (built for PDF/X-4).
+- **Safety margin:** text closer to the cut than this (3 mm by default) is marked on the preview and reported on export. Shops that measure it from the PDF edge, like "6 mm from the data format", mean bleed plus margin: 3 + 3 mm.
+- Turn on **Show cut and safety lines** to see where the sheet is trimmed and where text should stay.
 
 ## Command line
 

@@ -86,6 +86,8 @@ Every run writes one SVG to `posters/<city>_<theme>_<timestamp>.svg` (or one per
 | `--style` | | `plotter` (pen paths, hatched fills) or `standard` (filled water and parks on the theme's background colour, roads at their real width, for screens and printing; the fill options do not apply) | `plotter` |
 | `--pdf` | | With `--style standard`: write a one-page vector PDF at the sheet size instead of an SVG, e.g. for a print shop. An `--output` ending in `.pdf` does the same | off |
 | `--bleed` | | Bleed (Beschnittzugabe) in mm added on every side of a PDF. The map runs into it and the print shop trims it off: a 594 × 841 mm sheet becomes a 600 × 847 mm PDF with its TrimBox on the sheet. The map is scaled up slightly to fill it, text stays placed on the sheet | `3` |
+| `--safety-margin` | | Safety margin in mm inside the cut. A PDF export warns about each text line closer to the sheet edge than this; the file is written anyway. Shops quoting it from the PDF edge mean bleed + margin | `3` |
+| `--icc-profile` | | With `--pdf`: convert every colour to CMYK through this ICC output profile (your print shop's, e.g. `ISOcoated_v2_300_eci.icc`) and embed it as the output intent. A bare file name is also looked up in the profiles directory. See [Print PDFs](#print-pdfs) | RGB |
 | `--font` | | Font family for the text, one of the [bundled fonts](#fonts) (case does not matter) | `Roboto` |
 | `--line-font` | | Single-line pen font for the small plotter text (country, coordinates, credit): `futural`, `futuram`, `rowmans`, `rowmand`, `timesr`, `scripts` or `gothiceng` | `futural` |
 | `--title-fill` | | Inside the outlined plotter city title: `outline` (nothing), `hatch` (lines at `--hatch-spacing`) or `solid` (contours one pen width apart, looks filled) | `outline` |
@@ -148,6 +150,20 @@ In **standard** style every text line is set in the chosen font (the city in Bol
 
 All fonts are under the [SIL Open Font License](https://openfontlicense.org/); each family's `OFL.txt` sits next to its files in `src/map2plotter/data/fonts/`. To change the set, edit and run `scripts/build_fonts.py` (needs `fonttools` and `skia-pathops`), which fetches the fonts from the google/fonts repository, makes the static weights and subsets them.
 
+## Print PDFs
+
+`--style standard --pdf` writes one vector page: the sheet plus the bleed on every side (MediaBox and BleedBox), with the TrimBox on the sheet. Text is filled paths, so the PDF contains no fonts; there are no crop marks.
+
+**Colour.** Without a profile the colours are RGB and the print shop converts them. With `--icc-profile` (or a profile chosen in the web interface) every colour is converted to DeviceCMYK through that profile:
+
+- Theme colours are read as sRGB and converted with the relative colorimetric intent and black point compensation, so the profile's ink limit applies (ISO Coated v2 300% keeps black at 298%).
+- Black and grey text, the divider and road lines (R, G and B within 6 of each other) are printed with the black ink only (0/0/0/K, K matched to the grey's lightness), so hairlines and small type stay sharp even if the printing plates are slightly misaligned. Filled areas such as a black background keep the profile's rich black.
+- The profile is embedded as the PDF's output intent with PDF/X-4 metadata (PDF 1.6, XMP, `GTS_PDFXVersion`, `Trapped`). The file is built for PDF/X-4, but the project has no preflight engine: your print shop's upload check is the final word.
+
+**Profiles.** No ICC profile ships with map2plotter (they are copyrighted and every shop has its own). The web interface uses the profiles directory, `profiles/` (`PROFILES_DIR` to change it; a Docker volume in `compose.yaml`), and lists only CMYK `.icc`/`.icm` files there. Uploads are checked (CMYK profile, at most 10 MB) before they are stored.
+
+**Safety margin.** `--safety-margin` (default 3 mm) is measured inside the cut. Text closer to the sheet edge prints a warning on export and is marked in the web editor; nothing is moved or blocked.
+
 ## Web interface
 
 Rather than typing options, you can design a poster in your browser:
@@ -166,7 +182,7 @@ The page works in two steps:
 
 **Pens:** each element (water, parks, each road class, text) gets a colour picker and, for map layers, a *Draw* toggle. Elements with the same colour share one pen and one Inkscape layer, and the list shows how many pens you need. Start from any theme's colours or use *Single pen*. Colour changes apply to the preview at once, without re-rendering, and the export passes them as `--color` options. **Export poster** writes the SVG to `posters/`, optionally one per theme.
 
-**Mode** (in *Place and sheet*): *Plotter* shows and exports pen paths. *Standard* shows and exports an ordinary vector poster: filled water and parks on a *Background* colour (a row in *Layers*), roads at their real width. *Lines and fills* is replaced there by *Print*, which sets the bleed and shows the resulting PDF size. Standard mode can also **Export PDF**: one page of sheet size plus bleed, RGB colours, without crop marks.
+**Mode** (in *Place and sheet*): *Plotter* shows and exports pen paths. *Standard* shows and exports an ordinary vector poster: filled water and parks on a *Background* colour (a row in *Layers*), roads at their real width. *Lines and fills* is replaced there by *Print*: the bleed, the safety margin, the **Colour profile** (RGB or one of the CMYK profiles in the profiles directory, with **Upload…** to add your shop's `.icc` file) and **Show cut and safety lines**, which draws the cut, the safety line and the bleed on the preview (never in the files). The summary shows the PDF size and the safety margin from the cut and from the PDF edge. Text inside the safety margin is marked red with a note while you drag it. Standard mode can also **Export PDF**: one page of sheet size plus bleed, without crop marks; see [Print PDFs](#print-pdfs).
 
 **Text:** besides the labels, pick the **Font** for the poster text from the [bundled fonts](#fonts). In plotter mode, **City fill** chooses what the pen draws inside the outlined city letters (outline only, hatch or solid) and **Small text pen font** the single-line font of the country, coordinates and credit; both are greyed out in standard mode, where every line is set in the font.
 

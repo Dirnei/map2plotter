@@ -65,7 +65,9 @@ pandas==2.3.3
     #   geopandas
     #   osmnx
 pillow==13.0.0
-    # via reportlab
+    # via
+    #   map2plotter
+    #   reportlab
 pydantic==2.13.5
     # via
     #   fastapi

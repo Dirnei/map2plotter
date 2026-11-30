@@ -46,9 +46,13 @@ export class Editor {
    * @param {HTMLElement} opts.textToggles
    * @param {function} opts.onChange  called with the edit list after every committed change
    * @param {function} [opts.isPanning]  returns true while a drag should pan instead of edit
+   * @param {function} [opts.onSafety]  called with [{key, label, distance}] of text inside the safety margin
    */
-  constructor({ overlay, toolbar, textToggles, onChange, isPanning = () => false }) {
+  constructor({ overlay, toolbar, textToggles, onChange, isPanning = () => false, onSafety = () => {} }) {
     this.overlay = overlay;
+    this.onSafety = onSafety;
+    // Print check (standard mode): safety margin and bleed in mm; guides drawn on request
+    this.print = { active: false, guides: false, bleed: 0, safety: 0 };
     this.isPanning = isPanning;
     this.toolbar = toolbar;
     this.onChange = onChange;
@@ -116,6 +120,28 @@ export class Editor {
     this.boxes = boxes || {};
     this.overlay.setAttribute("viewBox", `0 0 ${width} ${height}`);
     this.render();
+  }
+
+  /** Print settings: {active (standard mode), guides, bleed, safety} in mm. */
+  setPrint(print) {
+    this.print = { ...this.print, ...print };
+    this.render();
+  }
+
+  /** Text lines whose box (with its offset) lies closer to the cut than the safety margin. */
+  safetyViolations(offsets = {}) {
+    if (!this.print.active) return [];
+    const found = [];
+    for (const [key, label] of TEXT_KEYS) {
+      const box = this.boxes[key];
+      const t = this.edits.text[key] || {};
+      if (!box || t.hidden) continue;
+      const [dx, dy] = offsets[key] || [t.dx || 0, t.dy || 0];
+      const [x0, y0, x1, y1] = box;
+      const distance = Math.min(x0 + dx, y0 + dy, this.width - (x1 + dx), this.height - (y1 + dy));
+      if (distance < this.print.safety - 1e-9) found.push({ key, label, distance });
+    }
+    return found.sort((a, b) => a.distance - b.distance);
   }
 
   setBoxes(boxes) {
@@ -308,6 +334,11 @@ export class Editor {
   render() {
     const svg = this.overlay;
     svg.replaceChildren();
+    this.renderGuides(svg);
+    const offsets = {};
+    if (this.drag?.kind === "move" && this.drag.current) offsets[this.drag.key] = this.drag.current;
+    const unsafe = this.safetyViolations(offsets);
+    const unsafeKeys = new Set(unsafe.map((v) => v.key));
 
     this.edits.erase.forEach((poly, i) => {
       svg.append(el("polygon", {
@@ -326,7 +357,7 @@ export class Editor {
       const pad = 1;
       const [x0, y0, x1, y1] = box;
       svg.append(el("rect", {
-        class: `text-handle${t.hidden ? " hidden-text" : ""}`,
+        class: `text-handle${t.hidden ? " hidden-text" : ""}${unsafeKeys.has(key) ? " unsafe" : ""}`,
         x: x0 + dx - pad,
         y: y0 + dy - pad,
         width: x1 - x0 + 2 * pad,
@@ -347,10 +378,35 @@ export class Editor {
       svg.append(el("polyline", { class: "erase drawing", points: d.points.map((p) => p.join(",")).join(" ") }));
     }
 
+    this.onSafety(unsafe);
     for (const [key, input] of Object.entries(this.textInputs)) input.checked = !this.edits.text[key]?.hidden;
     this.buttons.delete.disabled = this.selected === null;
     this.buttons.undo.disabled = !this.undoStack.length;
     this.buttons.redo.disabled = !this.redoStack.length;
     this.buttons.reset.disabled = this.isEmpty();
+  }
+
+  /** Cut line, safety line and bleed band (standard mode, when switched on); never exported. */
+  renderGuides(svg) {
+    const { active, guides, bleed, safety } = this.print;
+    if (!active || !guides) return;
+    const [W, H] = [this.width, this.height];
+    const g = el("g", { class: "guides", "aria-hidden": "true" });
+    if (bleed > 0) {
+      const b = bleed;
+      g.append(el("path", {
+        class: "bleed-band",
+        "fill-rule": "evenodd",
+        d: `M${-b},${-b}H${W + b}V${H + b}H${-b}Z M0,0V${H}H${W}V0Z`,
+      }));
+      g.append(el("rect", { class: "bleed-line", x: -b, y: -b, width: W + 2 * b, height: H + 2 * b }));
+    }
+    g.append(el("rect", { class: "cut-line", x: 0, y: 0, width: W, height: H }));
+    if (safety > 0 && 2 * safety < Math.min(W, H)) {
+      g.append(el("rect", {
+        class: "safety-line", x: safety, y: safety, width: W - 2 * safety, height: H - 2 * safety,
+      }));
+    }
+    svg.append(g);
   }
 }

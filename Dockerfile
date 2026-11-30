@@ -29,8 +29,8 @@ COPY pyproject.toml README.md LICENSE ./
 COPY src/ src/
 RUN pip install --no-cache-dir --no-deps .
 
-# Create directories for output and the cache (map data, fonts, web previews)
-RUN mkdir -p posters cache
+# Create directories for output, the cache (map data, fonts, web previews) and ICC profiles
+RUN mkdir -p posters cache profiles
 
 # Entrypoint: web interface by default, CLI when given --options
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

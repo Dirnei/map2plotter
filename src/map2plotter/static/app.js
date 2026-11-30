@@ -75,6 +75,7 @@ const editor = new Editor({
   toolbar: $("editor-toolbar"),
   textToggles: $("text-toggles"),
   isPanning: () => state.spaceHeld,
+  onSafety: showSafetyWarning,
   onChange: () => {
     renderPens();
     recolor();
@@ -229,6 +230,61 @@ async function loadFonts() {
   select.replaceChildren(...fonts.map((name) => new Option(name, name)));
   const wanted = loadSaved().font;
   select.value = fonts.includes(wanted) ? wanted : fallback;
+}
+
+// --- Print: colour profiles and safety margin ------------------------------------------
+
+const fmtMm = (n) => Number(n.toFixed(2)).toLocaleString();
+
+function fillProfiles(profiles, wanted) {
+  const select = customizeForm.elements.icc_profile;
+  const rgb = new Option("RGB (no conversion)", "");
+  select.replaceChildren(rgb, ...profiles.map((p) => {
+    const option = new Option(`CMYK: ${p.description}`, p.name);
+    option.title = p.name;
+    return option;
+  }));
+  select.value = profiles.some((p) => p.name === wanted) ? wanted : "";
+}
+
+function profileStatus(message, error = false) {
+  const el = $("profile-status");
+  el.hidden = !message;
+  el.textContent = message;
+  el.classList.toggle("error-text", error);
+}
+
+async function loadProfiles() {
+  const res = await fetch("/api/profiles");
+  const { profiles } = await res.json();
+  fillProfiles(profiles, loadSaved().icc_profile);
+}
+
+async function uploadProfile(file) {
+  profileStatus(`Uploading ${file.name}…`);
+  const res = await fetch(`/api/profiles?name=${encodeURIComponent(file.name)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    profileStatus(`${file.name} was not added: ${data.detail || res.statusText}`, true);
+    return;
+  }
+  fillProfiles(data.profiles, data.name);
+  profileStatus(`Added ${data.name} and selected it.`);
+  save(formValues(customizeForm));
+  updatePrintSize();
+}
+
+function showSafetyWarning(unsafe) {
+  const el = $("safety-warning");
+  const margin = Number(customizeForm.elements.safety_margin.value) || 0;
+  el.hidden = !unsafe.length;
+  el.textContent = unsafe.map(({ label, distance }) => distance < 0
+    ? `${label} runs ${fmtMm(-distance)} mm past the cut.`
+    : `${label} is ${fmtMm(distance)} mm from the cut, inside the ${fmtMm(margin)} mm safety margin.`).join(" ");
 }
 
 async function loadThemes() {
@@ -603,24 +659,45 @@ async function refreshLayout() {
   }
 }
 
-/** "Data format" of the PDF: the sheet plus the bleed on every side, as print shops list it. */
+/**
+ * "Data format" of the PDF (the sheet plus the bleed on every side, as print shops list it),
+ * the safety margin from the cut and from the PDF edge, and the editor's print guides.
+ */
 function updatePrintSize() {
+  const { elements } = customizeForm;
   const sheet = state.loaded || locationValues();
-  const bleed = Math.max(0, Number(customizeForm.elements.bleed.value) || 0);
-  const fmt = (n) => Number(n.toFixed(2)).toLocaleString();
+  const bleed = Math.max(0, Number(elements.bleed.value) || 0);
+  const safety = Math.max(0, Number(elements.safety_margin.value) || 0);
+  const fmt = fmtMm;
   const [w, h] = [Number(sheet.width), Number(sheet.height)];
+  editor.setPrint({
+    active: elements.style.value === "standard" && Boolean(state.loaded),  // Needs the loaded sheet
+    guides: elements.show_guides.checked,
+    bleed,
+    safety,
+  });
   if (!(w > 0 && h > 0)) return;
-  $("print-size").textContent = bleed
+  const size = bleed
     ? `PDF: ${fmt(w + 2 * bleed)} × ${fmt(h + 2 * bleed)} mm, trimmed to ${fmt(w)} × ${fmt(h)} mm.`
     : `PDF: ${fmt(w)} × ${fmt(h)} mm, without bleed.`;
-  $("print-meta").textContent = bleed ? `${fmt(bleed)} mm bleed` : "no bleed";
+  const margin = safety
+    ? ` Text stays ${fmt(safety)} mm inside the cut${bleed ? ` (${fmt(safety + bleed)} mm from the PDF edge)` : ""}.`
+    : " No safety margin.";
+  $("print-size").textContent = size + margin;
+  const colour = elements.icc_profile.value ? "CMYK" : "RGB";
+  $("print-meta").textContent = `${bleed ? `${fmt(bleed)} mm bleed` : "no bleed"}, ${colour}`;
 }
 
 function customizeChanged(e) {
+  if (e?.target?.type === "file") return;  // The profile upload has its own handler
   // Pen colours are applied in the browser; pen visibility goes through the editor's edit list
   if (e?.target?.closest?.("#pens, .pen-presets")) return;
   save(formValues(customizeForm));
-  if (["all_themes", "bleed"].includes(e?.target?.name)) return;  // export-only options
+  // Export-only options: nothing in the preview changes
+  if (["all_themes", "bleed", "safety_margin", "icc_profile", "show_guides"].includes(e?.target?.name)) {
+    updatePrintSize();
+    return;
+  }
   if (["display_city", "display_country", "country_label", "font", "line_font"].includes(e?.target?.name)) {
     clearTimeout(layoutTimer);
     layoutTimer = setTimeout(refreshLayout, PREVIEW_DEBOUNCE);
@@ -790,6 +867,13 @@ function updateStyleHint() {
 }
 customizeForm.elements.all_themes.addEventListener("change", () => save(formValues(customizeForm)));
 customizeForm.elements.bleed.addEventListener("input", updatePrintSize);
+customizeForm.elements.safety_margin.addEventListener("input", updatePrintSize);
+$("upload-profile").addEventListener("click", () => $("profile-file").click());
+$("profile-file").addEventListener("change", (e) => {
+  const [file] = e.target.files;
+  e.target.value = "";
+  if (file) uploadProfile(file);
+});
 for (const radio of customizeForm.elements.style) {
   radio.addEventListener("change", () => {
     save(formValues(customizeForm));
@@ -842,5 +926,5 @@ applyValues(customizeForm, saved);
 updateStyleHint();
 updateCustomServerVisibility();
 updatePlace();
-Promise.all([loadThemes(), loadServers(), loadFonts()]).then(restore);
+Promise.all([loadThemes(), loadServers(), loadFonts(), loadProfiles()]).then(restore);
 loadHistory();

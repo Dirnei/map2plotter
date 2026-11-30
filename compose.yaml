@@ -16,10 +16,11 @@ services:
     ports:
       # Bound to localhost only: the web interface has no authentication.
       # Set MAP2PLOTTER_BIND=0.0.0.0 to expose it on your network (trusted networks only).
-      - "${MAP2PLOTTER_BIND:-127.0.0.1}:${MAP2PLOTTER_PORT:-8001}:8000"
+      - "${MAP2PLOTTER_BIND:-0.0.0.0}:${MAP2PLOTTER_PORT:-8001}:8000"
     volumes:
       - ./posters:/app/posters
       - ./cache:/app/cache
+      - ./profiles:/app/profiles  # ICC profiles for CMYK print PDFs
     environment:
       # OpenStreetMap server preselected in the web UI and used by the CLI:
       # "auto" (health check + fallback) or an Overpass URL, e.g. https://lz4.overpass-api.de/api

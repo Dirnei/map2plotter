@@ -593,3 +593,90 @@ def test_layout_boxes_follow_font(env):
     standard = client.post("/api/layout", json={"style": "standard"}).json()["boxes"]
     assert standard["country"] != roboto["country"]  # Set in the font instead of the pen font
     assert client.post("/api/layout", json={"font": "Comic"}).status_code == 422
+
+
+# --- Print: ICC profiles and safety margin --------------------------------------
+
+
+@pytest.fixture
+def profiles(env, tmp_path, monkeypatch):
+    folder = tmp_path / "profiles"
+    monkeypatch.setattr(web.paths, "PROFILES_DIR", folder)
+    return folder
+
+
+def test_profiles_listing_filters(profiles, rgb_profile_bytes):
+    client = TestClient(web.app)
+    assert client.get("/api/profiles").json() == {"profiles": []}  # No folder yet
+    profiles.mkdir()
+    (profiles / "srgb.icc").write_bytes(rgb_profile_bytes)
+    (profiles / "notes.txt").write_text("x")
+    assert client.get("/api/profiles").json() == {"profiles": []}
+
+
+def test_profile_upload(profiles, cmyk_profile_path):
+    client = TestClient(web.app)
+    res = client.post("/api/profiles?name=shop.icc", content=cmyk_profile_path.read_bytes(),
+                      headers={"content-type": "application/octet-stream"})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["name"] == "shop.icc" and [p["name"] for p in body["profiles"]] == ["shop.icc"]
+    assert body["profiles"][0]["description"]
+    assert (profiles / "shop.icc").read_bytes() == cmyk_profile_path.read_bytes()
+    assert not [p for p in profiles.iterdir() if p.name.endswith(".part")]
+
+
+@pytest.mark.parametrize("name", ["../evil.icc", "a/b.icc", "notes.txt", ""])
+def test_profile_upload_bad_name(profiles, name):
+    res = TestClient(web.app).post(f"/api/profiles?name={name}", content=b"x")
+    assert res.status_code in (400, 404, 422)
+    assert not profiles.exists() or not any(profiles.iterdir())
+
+
+def test_profile_upload_invalid_content(profiles, rgb_profile_bytes, monkeypatch):
+    client = TestClient(web.app)
+    assert client.post("/api/profiles?name=x.icc", content=b"not an icc").status_code == 400
+    res = client.post("/api/profiles?name=srgb.icc", content=rgb_profile_bytes)
+    assert res.status_code == 400 and "RGB profile" in res.json()["detail"]
+    monkeypatch.setattr(web.color_management, "MAX_PROFILE_BYTES", 10)
+    assert client.post("/api/profiles?name=big.icc", content=b"0" * 11).status_code == 413
+    assert not profiles.exists() or not any(profiles.iterdir())
+
+
+def test_print_args(profiles, cmyk_profile_path):
+    profiles.mkdir()
+    (profiles / "shop.icc").write_bytes(cmyk_profile_path.read_bytes())
+    custom, errors = web.validate_customize(
+        {"theme": "noir", "style": "standard", "pdf": True, "icc_profile": "shop.icc", "safety_margin": 5})
+    assert not errors
+    args = web.print_args(custom)
+    assert args[:1] == ["--pdf"] and "--safety-margin" in args and args[args.index("--safety-margin") + 1] == "5"
+    assert args[args.index("--icc-profile") + 1] == str((profiles / "shop.icc").resolve())
+    custom, _ = web.validate_customize({"theme": "noir", "style": "standard", "pdf": True, "icc_profile": ""})
+    assert web.print_args(custom) == ["--pdf"]
+
+
+@pytest.mark.parametrize("data, field", [
+    ({"icc_profile": "missing.icc"}, "icc_profile"),
+    ({"icc_profile": "../x.icc"}, "icc_profile"),
+    ({"safety_margin": -1}, "safety_margin"),
+])
+def test_print_options_validated(profiles, data, field):
+    _, errors = web.validate_customize({"theme": "noir", "style": "standard", "pdf": True, **data})
+    assert field in errors
+
+
+def test_export_passes_profile_only_for_pdf(profiles, cmyk_profile_path, env):
+    client, _, fake_cli = env
+    load_paris(client, fake_cli)
+    profiles.mkdir()
+    (profiles / "shop.icc").write_bytes(cmyk_profile_path.read_bytes())
+    svg = client.post("/api/export", json={"theme": "noir", "style": "standard", "icc_profile": "shop.icc"}).json()
+    run_to_end(client, svg["id"])
+    assert "--icc-profile" not in svg["command"]
+    pdf = client.post("/api/export", json={"theme": "noir", "style": "standard", "pdf": True,
+                                           "icc_profile": "shop.icc"}).json()
+    run_to_end(client, pdf["id"])
+    assert "--icc-profile" in pdf["command"] and "shop.icc" in pdf["command"]
+    res = client.post("/api/export", json={"theme": "noir", "style": "standard", "pdf": True, "icc_profile": "nope.icc"})
+    assert res.status_code == 422 and "icc_profile" in res.json()["errors"]

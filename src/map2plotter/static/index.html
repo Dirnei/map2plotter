@@ -200,22 +200,38 @@
             </div>
           </details>
 
-          <details class="section" id="print-options" open hidden>
-            <summary>
-              <span class="section-title">Print</span>
-              <span class="section-meta" id="print-meta"></span>
-            </summary>
-            <div class="section-body">
-              <label>Bleed on each side
-                <span class="unit-input"><input name="bleed" type="number" min="0" step="0.5" value="3" aria-describedby="print-size"><span>mm</span></span>
-              </label>
-              <p id="print-size" class="hint"></p>
-              <p class="hint">The map runs into the bleed so no white edge shows after trimming. Most print shops ask for 3 mm. Keep text and other important content at least 5 mm inside the sheet edge.</p>
-            </div>
-          </details>
 
           <p id="customize-banner" class="banner" hidden></p>
         </fieldset>
+        <!-- Outside the fieldset: the print settings and colour profiles work before a map is loaded -->
+        <details class="section" id="print-options" open hidden>
+          <summary>
+            <span class="section-title">Print</span>
+            <span class="section-meta" id="print-meta"></span>
+          </summary>
+          <div class="section-body">
+            <div class="row">
+              <label>Bleed on each side
+                <span class="unit-input"><input name="bleed" type="number" min="0" step="0.5" value="3" aria-describedby="print-size"><span>mm</span></span>
+              </label>
+              <label>Safety margin
+                <span class="unit-input"><input name="safety_margin" type="number" min="0" step="0.5" value="3" aria-describedby="print-size"><span>mm</span></span>
+              </label>
+            </div>
+            <p id="print-size" class="hint"></p>
+            <div class="select-with-action">
+              <label>Colour profile
+                <select name="icc_profile" aria-describedby="profile-status">
+                  <option value="">RGB (no conversion)</option>
+                </select>
+              </label>
+              <button type="button" id="upload-profile" class="quiet small">Upload…</button>
+            </div>
+            <input type="file" id="profile-file" accept=".icc,.icm" hidden>
+            <p id="profile-status" class="hint" role="status" aria-live="polite" hidden></p>
+            <label class="check"><input name="show_guides" type="checkbox"> Show cut and safety lines</label>
+          </div>
+        </details>
       </form>
     </div>
 
@@ -288,6 +304,7 @@
           </div>
         </div>
       </div>
+      <p id="safety-warning" class="safety-warning" hidden role="status" aria-live="polite"></p>
       <div id="preview-busy" class="busy" hidden role="status" aria-live="polite">
         <div class="busy-bar" aria-hidden="true"></div>
         <div class="busy-card">

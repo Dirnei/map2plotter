@@ -11,6 +11,7 @@ import math
 import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import shapely
@@ -175,6 +176,9 @@ class PlotterSettings:
     font: str = fonts.DEFAULT_FONT  # Bundled family for the city title (and all text in standard style)
     line_font: str = DEFAULT_LINE_FONT  # Stroke font of the small plotter text lines
     title_fill: str = "outline"  # Plotter city title: 'outline', 'hatch' or 'solid'
+    safety_mm: float = 3.0  # Print PDFs: text closer to the cut than this gets a warning
+    icc_profile: object = None  # Print PDFs: color_management.Profile for CMYK output (None: RGB)
+    title: str | None = None  # Print PDFs: document title
 
     def fill_mode(self, kind):
         """Fill mode ('hatch' or 'concentric') for 'water' or 'parks'."""
@@ -1022,21 +1026,27 @@ def write_standard_svg(output_file, shapes, width_mm, height_mm, bleed_mm=0.0):
     tree.write(output_file, encoding="utf-8", xml_declaration=True)
 
 
-def write_standard_pdf(output_file, shapes, width_mm, height_mm, bleed_mm=0.0):
+def write_standard_pdf(output_file, shapes, width_mm, height_mm, bleed_mm=0.0, cmyk=None, title=None):
     """
     Write standard-style layers as a one-page vector PDF: the sheet (final trimmed
-    format) plus the bleed on every side, with TrimBox and BleedBox set. RGB colours,
-    no crop marks.
+    format) plus the bleed on every side, with TrimBox and BleedBox set, without
+    crop marks or fonts.
+
+    Args:
+        cmyk: Optional color_management.CmykConverter. With it every colour is
+            DeviceCMYK (areas through fill(), lines and text through line()), and
+            the profile is embedded as a PDF/X-4 output intent. Without it, RGB.
+        title: Document title (defaults to the file name)
     """
     from reportlab.lib.colors import HexColor
     from reportlab.lib.units import mm
-    from reportlab.pdfgen import canvas
     from reportlab.pdfgen.canvas import FILL_EVEN_ODD
 
     b = bleed_mm
     full_w, full_h = (width_mm + 2 * b) * mm, (height_mm + 2 * b) * mm
-    c = canvas.Canvas(str(output_file), pagesize=(full_w, full_h), pageCompression=1)
+    c = _print_canvas(str(output_file), pagesize=(full_w, full_h), pageCompression=1, pdfVersion=(1, 6))
     c.setCreator("map2plotter")
+    c.setTitle(title or Path(output_file).stem)
     c.setBleedBox((0, 0, full_w, full_h))
     c.setTrimBox((b * mm, b * mm, (width_mm + b) * mm, (height_mm + b) * mm))
     # Sheet mm with y down, like the SVG (the bleed is at negative mm); line widths scale along
@@ -1052,15 +1062,125 @@ def write_standard_pdf(output_file, shapes, width_mm, height_mm, bleed_mm=0.0):
                 path.lineTo(x, y)
             if shape.width is None:
                 path.close()
+        # Text and lines get black-only greys; areas (background, water, parks) the profile's mix
+        as_line = shape.width is not None or shape.key == "text"
         if shape.width is None:
-            c.setFillColor(HexColor(shape.color))
+            if cmyk:
+                c.setFillColorCMYK(*_unit(cmyk.line(shape.color) if as_line else cmyk.fill(shape.color)))
+            else:
+                c.setFillColor(HexColor(shape.color))
             c.drawPath(path, stroke=0, fill=1, fillMode=FILL_EVEN_ODD)  # Holes (islands, ponds) stay open
         else:
-            c.setStrokeColor(HexColor(shape.color))
+            if cmyk:
+                c.setStrokeColorCMYK(*_unit(cmyk.line(shape.color)))
+            else:
+                c.setStrokeColor(HexColor(shape.color))
             c.setLineWidth(shape.width)
             c.drawPath(path, stroke=1, fill=0)
     c.showPage()
+    if cmyk:
+        _add_output_intent(c, cmyk, title or Path(output_file).stem)
     c.save()
+
+
+def _unit(percent):
+    """CMYK percentages to the 0..1 values reportlab expects."""
+    return tuple(v / 100 for v in percent)
+
+
+def _print_canvas(*args, **kwargs):
+    """A reportlab canvas without its initial font selection, so the PDF references no font."""
+    from reportlab.pdfgen import canvas
+
+    class PrintCanvas(canvas.Canvas):
+        def _make_preamble(self):
+            self._preamble = "1 0 0 1 0 0 cm"  # Default: plus 'BT /F1 12 Tf ... ET' (Helvetica)
+
+    return PrintCanvas(*args, **kwargs)
+
+
+def _add_output_intent(c, cmyk, title):
+    """Embed the ICC profile as a PDF/X output intent and add the PDF/X-4 metadata."""
+    from datetime import datetime, timezone
+    from xml.sax.saxutils import escape
+
+    from reportlab.pdfbase import pdfdoc
+
+    doc = c._doc
+    profile = pdfdoc.PDFStream(
+        dictionary=pdfdoc.PDFDictionary({"N": 4}), content=cmyk.data, filters=[pdfdoc.PDFZCompress]
+    )
+    intent = pdfdoc.PDFDictionary({
+        "Type": pdfdoc.PDFName("OutputIntent"),
+        "S": pdfdoc.PDFName("GTS_PDFX"),
+        "OutputConditionIdentifier": pdfdoc.PDFString(cmyk.description),
+        "Info": pdfdoc.PDFString(cmyk.description),
+        "DestOutputProfile": doc.Reference(profile),
+    })
+    BOM = chr(0xFEFF)  # XMP packet marker
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    xmp = f"""<?xpacket begin="{BOM}" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:pdf="http://ns.adobe.com/pdf/1.3/"
+    xmlns:pdfxid="http://www.npes.org/pdfx/ns/id/">
+   <dc:format>application/pdf</dc:format>
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">{escape(title)}</rdf:li></rdf:Alt></dc:title>
+   <xmp:CreateDate>{now}</xmp:CreateDate>
+   <xmp:ModifyDate>{now}</xmp:ModifyDate>
+   <xmp:MetadataDate>{now}</xmp:MetadataDate>
+   <xmp:CreatorTool>map2plotter</xmp:CreatorTool>
+   <pdf:Producer>ReportLab PDF Library</pdf:Producer>
+   <pdf:Trapped>False</pdf:Trapped>
+   <pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"""
+    metadata = pdfdoc.PDFStream(
+        dictionary=pdfdoc.PDFDictionary({"Type": pdfdoc.PDFName("Metadata"), "Subtype": pdfdoc.PDFName("XML")}),
+        content=xmp.encode("utf-8"),
+        filters=[],  # Uncompressed, so tools can read the XMP packet directly
+    )
+    catalog = doc.Catalog
+    catalog.__NoDefault__ = list(catalog.__NoDefault__) + ["OutputIntents"]
+    catalog.OutputIntents = pdfdoc.PDFArray([intent])
+    catalog.Metadata = doc.Reference(metadata)
+
+    info, plain_format = doc.info, doc.info.format
+
+    def format_with_pdfx(document):
+        text = plain_format(document)
+        return text.replace(b"<<", b"<< /GTS_PDFXVersion (PDF/X-4)", 1)
+
+    info.format = format_with_pdfx
+
+
+TEXT_LINE_NAMES = {
+    "city": "city name", "country": "country", "coords": "coordinates",
+    "divider": "divider", "attribution": "credit line",
+}
+
+
+def safety_violations(boxes, width_mm, height_mm, margin_mm):
+    """
+    Text lines closer to the sheet edge (the cut) than the safety margin.
+
+    Args:
+        boxes: {line key: shapely geometry or (minx, miny, maxx, maxy)} in sheet mm
+    Returns:
+        [(line key, distance from the cut in mm)], closest first; negative when past the cut
+    """
+    found = []
+    for key, geom in boxes.items():
+        minx, miny, maxx, maxy = geom if isinstance(geom, tuple) else geom.bounds
+        distance = min(minx, miny, width_mm - maxx, height_mm - maxy)
+        if distance < margin_mm - 1e-9:
+            found.append((key, distance))
+    return sorted(found, key=lambda item: item[1])
 
 
 def render_standard(output_file, edges, water, parks, xlim, ylim, theme, texts, settings, edits=None):
@@ -1069,14 +1189,25 @@ def render_standard(output_file, edges, water, parks, xlim, ylim, theme, texts, 
     theme's background colour, roads as lines of their real width, no hatching.
     Writes a PDF when output_file ends in .pdf, an SVG otherwise.
 
-    Same arguments as render; the pen width only sets the divider stroke.
+    Same arguments as render; the pen width only sets the divider stroke. For a PDF,
+    settings.icc_profile selects CMYK output and settings.safety_mm the text check.
     """
     W, H = settings.width_mm, settings.height_mm
     shapes = standard_shapes(edges, water, parks, xlim, ylim, theme, texts, settings, edits)
-    if str(output_file).lower().endswith(".pdf"):
-        b = settings.bleed_mm
-        print(f"Writing standard PDF ({W:g} × {H:g} mm" + (f", {W + 2 * b:g} × {H + 2 * b:g} mm with bleed)..." if b else ")..."))
-        write_standard_pdf(output_file, shapes, W, H, b)
-    else:
+    if not str(output_file).lower().endswith(".pdf"):
         print(f"Writing standard SVG ({W:g} × {H:g} mm)...")
         write_standard_svg(output_file, shapes, W, H, settings.bleed_mm)
+        return
+    layout, _ = layout_text(texts, W, H, settings.pen_width, edits, **text_options(settings))
+    for key, distance in safety_violations(layout.boxes, W, H, settings.safety_mm):
+        print(f"⚠ Warning: the {TEXT_LINE_NAMES.get(key, key)} is {distance:.1f} mm from the cut, "
+              f"inside the {settings.safety_mm:g} mm safety margin")
+    cmyk = None
+    if settings.icc_profile is not None:
+        from .color_management import CmykConverter
+        cmyk = CmykConverter(settings.icc_profile)
+    b = settings.bleed_mm
+    size = f"{W:g} × {H:g} mm" + (f", {W + 2 * b:g} × {H + 2 * b:g} mm with bleed" if b else "")
+    colour = f"CMYK, {cmyk.description}" if cmyk else "RGB"
+    print(f"Writing standard PDF ({size}, {colour})...")
+    write_standard_pdf(output_file, shapes, W, H, b, cmyk=cmyk, title=settings.title)

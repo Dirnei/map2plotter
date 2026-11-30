@@ -191,6 +191,38 @@ def test_pdf_needs_standard_style(cli, args):
     assert cli.calls == []
 
 
+@pytest.mark.parametrize("args, message", [
+    (("--icc-profile", "x.icc"), "applies to PDF output only"),
+    (("--style", "standard", "--pdf", "--icc-profile", "missing.icc"), "not found"),
+    (("--style", "standard", "--pdf", "--safety-margin", "-1"), "--safety-margin must not be negative"),
+])
+def test_print_options_rejected_before_download(cli, capsys, args, message):
+    assert exit_code(cli, *args) == 1
+    assert message in capsys.readouterr().out
+    assert cli.calls == []
+
+
+def test_rgb_profile_rejected(cli, capsys, rgb_profile_bytes):
+    path = cli.tmp / "srgb.icc"
+    path.write_bytes(rgb_profile_bytes)
+    assert exit_code(cli, "--style", "standard", "--pdf", "--icc-profile", str(path)) == 1
+    assert "RGB profile" in capsys.readouterr().out and cli.calls == []
+
+
+def test_cmyk_pdf(cli, capsys, monkeypatch, cmyk_profile_path):
+    import shutil
+    profiles = cli.tmp / "profiles"
+    profiles.mkdir()
+    shutil.copy(cmyk_profile_path, profiles / "shop.icc")
+    monkeypatch.setattr(cmp.paths, "PROFILES_DIR", profiles)
+    monkeypatch.chdir(cli.tmp)
+    out = cli.tmp / "print.pdf"
+    cli("--style", "standard", "--icc-profile", "shop.icc", "--output", str(out))  # Bare name
+    data = out.read_bytes()
+    assert b"/OutputIntents" in data and b"/Title (Test " in data
+    assert "CMYK" in capsys.readouterr().out
+
+
 # --- Cache-only ---------------------------------------------------------------
 
 

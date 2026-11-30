@@ -27,7 +27,7 @@ from tqdm import tqdm
 
 from . import USER_AGENT
 from . import edits as poster_edits
-from . import fonts, osm_cache, overpass, paths, plotter
+from . import color_management, fonts, osm_cache, overpass, paths, plotter
 from .colors import THEME_COLOR_KEYS, parse_color_overrides
 from .osm_cache import CacheError, NotCachedError, cache_get, cache_set
 
@@ -395,6 +395,8 @@ def create_poster(
     # Priority: display_city/display_country > name_label/country_label > city/country
     display_city = display_city or name_label or city
     display_country = display_country or country_label or country
+    if plotter_settings.title is None:
+        plotter_settings.title = f"{display_city} – map2plotter"
 
     print(f"\nGenerating map for {city}, {country}...")
 
@@ -570,6 +572,7 @@ Examples:
   map2plotter --city Tokyo --country Japan --theme midnight_blue
   map2plotter --city Paris --country France --theme noir --distance 15000
   map2plotter --city Venice --country Italy --width 297 --height 420 --pen-width 0.5
+  map2plotter --city Venice --country Italy -W 420 -H 594 --style standard --pdf --icc-profile ISOcoated_v2_300_eci.icc
   map2plotter --list-themes
         """,
     )
@@ -711,6 +714,20 @@ Examples:
              "print shop trims it off), e.g. 594 × 841 mm becomes 600 × 847 mm (default: 3; 0 for none)",
     )
     parser.add_argument(
+        "--safety-margin",
+        type=float,
+        default=3.0,
+        help="Safety margin in mm inside the cut: a PDF export warns about text closer to the sheet "
+             "edge than this (default: 3). Shops measuring from the PDF edge mean bleed + this value",
+    )
+    parser.add_argument(
+        "--icc-profile",
+        metavar="PATH",
+        help="With --pdf: convert all colours to CMYK through this ICC output profile (e.g. your print "
+             "shop's ISOcoated_v2_300_eci.icc) and embed it as the PDF/X-4 output intent. A bare file "
+             "name is also looked up in the profiles directory (PROFILES_DIR, default 'profiles')",
+    )
+    parser.add_argument(
         "--font",
         default=fonts.DEFAULT_FONT,
         help=f"Font family for the poster text (default: {fonts.DEFAULT_FONT}); see --list-fonts. Plotter "
@@ -842,6 +859,19 @@ def main(argv=None):
         print("Error: PDF output needs --style standard (plotter output is SVG only).")
         sys.exit(1)
     plotter_settings.bleed_mm = args.bleed if args.pdf else 0.0  # Only print PDFs get a bleed
+    if args.safety_margin < 0:
+        print("Error: --safety-margin must not be negative.")
+        sys.exit(1)
+    plotter_settings.safety_mm = args.safety_margin
+    if args.icc_profile:
+        if not args.pdf:
+            print("Error: --icc-profile applies to PDF output only (add --pdf with --style standard).")
+            sys.exit(1)
+        try:
+            plotter_settings.icc_profile = color_management.resolve_profile(args.icc_profile)
+        except color_management.ProfileError as e:
+            print(f"Error: --icc-profile: {e}")
+            sys.exit(1)
 
     try:
         color_overrides = parse_color_overrides(args.color)

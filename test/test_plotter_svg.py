@@ -799,3 +799,123 @@ def test_knockout_follows_chosen_font(tmp_path, style):
         for pts in _paths(g):
             if len(pts) >= 2:
                 assert not LineString(pts).intersects(inner), g.get("data-key")
+
+
+# --- Print PDF: CMYK, output intent, safety margin ---------------------------------
+
+
+class StubCmyk:
+    """A CmykConverter stand-in: fills and lines get distinct, recognisable values."""
+
+    description = "Stub Coated (TEST)"
+    data = b"ICC-PROFILE-BYTES" * 10
+
+    def fill(self, color):
+        return (10, 20, 30, 40)
+
+    def line(self, color):
+        return (0, 0, 0, 77)
+
+
+def _shapes():
+    return [
+        ps.Shape("bg", "#FFFFFF", [[(-3, -3), (103, -3), (103, 103), (-3, 103), (-3, -3)]]),
+        ps.Shape("water", "#4682B4", [[(0, 0), (50, 0), (50, 50), (0, 0)]]),
+        ps.Shape("road_residential", "#3A3A3A", [[(0, 0), (100, 100)]], 0.5),
+        ps.Shape("text", "#000000", [[(10, 10), (20, 10), (20, 20), (10, 10)]]),
+        ps.Shape("text", "#000000", [[(10, 30), (90, 30)]], 0.3),
+    ]
+
+
+def _ops(data):
+    content = b"".join(_pdf_streams(data)).decode("latin1")
+    return content.split()
+
+
+def test_cmyk_pdf_has_only_cmyk_colours(tmp_path):
+    out = tmp_path / "p.pdf"
+    ps.write_standard_pdf(out, _shapes(), 100, 100, 3, cmyk=StubCmyk(), title="Test")
+    ops = _ops(out.read_bytes())
+    assert "rg" not in ops and "RG" not in ops
+    assert "k" in ops and "K" in ops
+    joined = " ".join(ops)
+    assert ".1 .2 .3 .4 k" in joined  # Areas through fill()
+    assert "0 0 0 .77 k" in joined  # Text fill through line()
+    assert "0 0 0 .77 K" in joined  # Strokes through line()
+
+
+def test_cmyk_pdf_output_intent_and_metadata(tmp_path):
+    import re
+    import zlib
+    out = tmp_path / "p.pdf"
+    ps.write_standard_pdf(out, _shapes(), 100, 100, 3, cmyk=StubCmyk(), title="Bad Aibling")
+    data = out.read_bytes()
+    assert data.startswith(b"%PDF-1.6")
+    assert data.count(b"/OutputIntents") == 1 and b"/S /GTS_PDFX" in data
+    assert rb"/OutputConditionIdentifier (Stub Coated \(TEST\))" in data
+    assert b"/GTS_PDFXVersion (PDF/X-4)" in data and b"/Trapped /False" in data
+    assert b"/Title (Bad Aibling)" in data and b"/ID" in data
+    assert b"<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>" in data
+    # The profile stream holds the profile's bytes
+    streams = [zlib.decompress(m.group(2)) for m in re.finditer(rb"<<([^>]*?/N 4[^>]*?)>>\s*stream\r?\n(.*?)endstream", data, re.S)
+               if b"FlateDecode" in m.group(1) and b"ASCII85" not in m.group(1)]
+    assert StubCmyk.data in streams
+
+
+@pytest.mark.parametrize("cmyk", [None, StubCmyk()])
+def test_print_pdf_references_no_font(tmp_path, cmyk):
+    out = tmp_path / "p.pdf"
+    ps.write_standard_pdf(out, _shapes(), 100, 100, 3, cmyk=cmyk)
+    data = out.read_bytes()
+    assert b"/Type /Font" not in data and b"/F1" not in data
+    assert data.startswith(b"%PDF-1.6")
+
+
+def test_rgb_pdf_has_no_output_intent(tmp_path):
+    out = tmp_path / "p.pdf"
+    ps.write_standard_pdf(out, _shapes(), 100, 100, 3)
+    data = out.read_bytes()
+    assert b"/OutputIntents" not in data and b"GTS_PDFX" not in data
+    assert "rg" in _ops(data)
+
+
+def test_real_profile_black_text(tmp_path, cmyk_profile_path):
+    from map2plotter import color_management as cm
+    out = tmp_path / "p.pdf"
+    conv = cm.CmykConverter(cm.load_profile(cmyk_profile_path))
+    ps.write_standard_pdf(out, _shapes(), 100, 100, 3, cmyk=conv)
+    joined = " ".join(_ops(out.read_bytes()))
+    assert "0 0 0 1 k" in joined and "0 0 0 1 K" in joined  # Black text, K only
+
+
+@pytest.mark.parametrize("boxes, expected", [
+    ({"city": (3, 50, 90, 60)}, []),  # Exactly at the margin
+    ({"city": (2.9, 50, 90, 60)}, [("city", 2.9)]),
+    ({"country": (10, 10, 99, 20), "city": (-1, 50, 50, 60)}, [("city", -1), ("country", 1)]),
+])
+def test_safety_violations(boxes, expected):
+    found = ps.safety_violations(boxes, 100, 100, 3)
+    assert [k for k, _ in found] == [k for k, _ in expected]
+    for (_, d), (_, e) in zip(found, expected):
+        assert d == pytest.approx(e)
+
+
+@pytest.mark.parametrize("size", [(210, 297), (297, 420), (420, 594), (594, 841), (841, 1189)])
+def test_default_layout_clear_of_safety_margin(size):
+    W, H = size
+    texts = ps.poster_texts("Bad Aibling", "Germany", 47.86, 12.01, W, H)
+    layout, _ = ps.layout_text(texts, W, H, 0.3, style="standard")
+    assert ps.safety_violations(layout.boxes, W, H, 3) == []
+
+
+def test_pdf_export_warns_about_text_in_safety_zone(tmp_path, capsys):
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    texts = ps.poster_texts("Bad Aibling", "Germany", 47.86, 12.01, 210, 297)
+    layout, _ = ps.layout_text(texts, 210, 297, 0.3, style="standard")
+    bottom = layout.boxes["city"].bounds[3]
+    edits = poster_edits.parse_edits({"text": {"city": {"dy": 297 - 1.5 - bottom}}})
+    out = tmp_path / "p.pdf"
+    settings = ps.PlotterSettings(210, 297, 0.3, 0.3, style="standard", bleed_mm=3)
+    ps.render_standard(out, roads, water, parks, xlim, ylim, THEME, texts, settings, edits)
+    assert out.exists()
+    assert "city name is 1.5 mm from the cut, inside the 3 mm safety margin" in capsys.readouterr().out

@@ -33,7 +33,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from . import colors as poster_colors
 from . import edits as poster_edits
-from . import fonts, overpass, paths
+from . import color_management, fonts, overpass, paths
 
 POSTERS_DIR = paths.POSTERS_DIR
 THEMES_DIR = paths.THEMES_DIR
@@ -99,6 +99,8 @@ class CustomizeConfig(BaseModel):
     style: Literal["plotter", "standard"] = "plotter"
     pdf: bool = False  # Export a PDF instead of an SVG (standard style; previews are always SVG)
     bleed: float = 3.0  # mm on every side of a PDF (same default as the CLI)
+    safety_margin: float = 3.0  # mm inside the cut; the PDF export warns about text closer to the edge
+    icc_profile: Optional[str] = None  # File name in the profiles directory: CMYK PDF (None: RGB)
     font: str = fonts.DEFAULT_FONT
     line_font: str = fonts.DEFAULT_LINE_FONT  # Plotter only
     title_fill: str = "outline"  # Plotter only
@@ -115,10 +117,15 @@ class CustomizeConfig(BaseModel):
     def _blank_number(cls, value):
         return None if value == "" else value
 
-    @field_validator("bleed", mode="before")
+    @field_validator("bleed", "safety_margin", mode="before")
     @classmethod
-    def _default_bleed(cls, value):
+    def _default_print_margin(cls, value):
         return 3.0 if value in ("", None) else value
+
+    @field_validator("icc_profile", mode="before")
+    @classmethod
+    def _blank_profile(cls, value):
+        return _blank_to_none(value)
 
     @field_validator("theme", mode="before")
     @classmethod
@@ -268,6 +275,10 @@ def validate_customize(data):
         errors["bleed"] = "Must not be negative"
     if config.pdf and config.style != "standard":
         errors["pdf"] = "PDF export needs the standard mode"
+    if config.safety_margin < 0:
+        errors["safety_margin"] = "Must not be negative"
+    if config.icc_profile is not None and config.icc_profile not in profile_names():
+        errors["icc_profile"] = f"Colour profile '{config.icc_profile}' not found in the profiles folder"
 
     if config.colors:
         try:
@@ -282,6 +293,23 @@ def validate_customize(data):
             errors["edits"] = str(e)
 
     return (None if errors else config), errors
+
+
+def profile_names():
+    """File names of the valid CMYK profiles in the profiles directory."""
+    return {p.path.name for p in color_management.list_profiles(paths.PROFILES_DIR)}
+
+
+def print_args(custom):
+    """CLI arguments of a PDF export: bleed, safety margin and colour profile (defaults omitted)."""
+    args = ["--pdf"]
+    if custom.bleed != 3.0:
+        args += ["--bleed", _num(custom.bleed)]
+    if custom.safety_margin != 3.0:
+        args += ["--safety-margin", _num(custom.safety_margin)]
+    if custom.icc_profile:
+        args += ["--icc-profile", str((paths.PROFILES_DIR / custom.icc_profile).resolve())]
+    return args
 
 
 def _num(value):
@@ -656,6 +684,39 @@ def list_fonts():
             "line_fonts": list(fonts.LINE_FONTS), "title_fills": list(fonts.TITLE_FILLS)}
 
 
+def _profile_list():
+    profiles = color_management.list_profiles(paths.PROFILES_DIR)
+    return {"profiles": [{"name": p.path.name, "description": p.description} for p in profiles]}
+
+
+@app.get("/api/profiles")
+def get_profiles():
+    """The CMYK ICC profiles available for print PDFs."""
+    return _profile_list()
+
+
+@app.post("/api/profiles")
+async def upload_profile(request: Request, name: str = ""):
+    """Store an uploaded ICC profile (raw request body) in the profiles directory."""
+    if not color_management.is_profile_name(name):
+        raise HTTPException(status_code=400, detail="The file name must end in .icc or .icm")
+    data = b""
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > color_management.MAX_PROFILE_BYTES:
+            raise HTTPException(status_code=413, detail="The profile is larger than 10 MB")
+    try:
+        color_management.check_profile_bytes(data, name)
+    except color_management.ProfileError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    folder = paths.PROFILES_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / f".{name}.{uuid.uuid4().hex}.part"
+    tmp.write_bytes(data)
+    os.replace(tmp, folder / name)
+    return {**_profile_list(), "name": name}
+
+
 @app.get("/api/session")
 def session_state():
     return {
@@ -726,9 +787,7 @@ async def export(request: Request):
         return _invalid(errors)
     args = location_args(loc) + customize_args(custom) + ["--cache-only"]
     if custom.pdf:
-        args.append("--pdf")
-        if custom.bleed != 3.0:
-            args += ["--bleed", _num(custom.bleed)]
+        args += print_args(custom)
     args += _write_edits(custom, "edits-export.json")
     job = await start_job("export", args)
     return job.summary()
@@ -849,6 +908,15 @@ def get_poster(name: str, download: bool = False):
         filename=name,
         content_disposition_type="attachment" if download else "inline",
     )
+
+
+@app.middleware("http")
+async def revalidate_app_files(request: Request, call_next):
+    """Make browsers revalidate the page and its scripts (ETag), so an update shows at once."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
