@@ -919,3 +919,96 @@ def test_pdf_export_warns_about_text_in_safety_zone(tmp_path, capsys):
     ps.render_standard(out, roads, water, parks, xlim, ylim, THEME, texts, settings, edits)
     assert out.exists()
     assert "city name is 1.5 mm from the cut, inside the 3 mm safety margin" in capsys.readouterr().out
+
+
+# --- Text knockout modes ------------------------------------------------------------
+
+
+def _knockout(mode, style="plotter", **kwargs):
+    return ps.layout_text(TEXTS, 300, 400, 0.3, style=style, knockout=mode, **kwargs)
+
+
+@pytest.mark.parametrize("style", ["plotter", "standard"])
+def test_box_knockout_is_padded_boxes(style):
+    layout, knockout = _knockout("box", style)
+    expected = unary_union([b.buffer(2.0, join_style="mitre") for b in layout.boxes.values()])
+    assert knockout.symmetric_difference(expected).area < 1e-6
+    assert ps.text_options(ps.PlotterSettings(300, 400, 0.3, 0.3))["knockout"] == "box"
+
+
+@pytest.mark.parametrize("style", ["plotter", "standard"])
+def test_halo_knockout_follows_letters(style):
+    layout, halo = _knockout("halo", style)
+    _, full_box = _knockout("box", style)
+    assert halo.area < full_box.area
+    assert halo.within(full_box.buffer(2.5))  # Round halo stays near the padded boxes
+    padding = 2.0
+    edge = halo.boundary  # The map starts here: at least the padding from every letter and stroke
+    assert layout.glyphs.within(halo)
+    assert edge.distance(layout.glyphs) >= padding - 0.05
+    strokes = MultiLineString(layout.strokes)
+    assert strokes.within(halo)
+    assert edge.distance(strokes) >= padding + 0.15 - 0.05
+    # No specks of map in letter counters or between crossing strokes
+    holes = [Polygon(r).area for g in getattr(halo, "geoms", [halo]) for r in g.interiors]
+    assert all(area >= padding ** 2 for area in holes)
+    # Inside the city name's box, some of the map stays visible between the letters
+    city = layout.boxes["city"]
+    assert city.difference(halo).area > 0
+
+
+def test_none_knockout_is_empty():
+    _, knockout = _knockout("none", "standard")
+    assert knockout.is_empty
+
+
+def test_unknown_knockout_rejected():
+    with pytest.raises(ValueError):
+        _knockout("blur")
+
+
+def _map_shapes(shapes):
+    return [(s.key, s.paths) for s in shapes if s.key not in ("text", "bg")]
+
+
+def test_standard_none_knockout_draws_map_under_text():
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    settings = ps.PlotterSettings(300, 400, 0.3, 0.3, style="standard", text_knockout="none")
+    shapes = ps.standard_shapes(roads, water, parks, xlim, ylim, THEME, TEXTS, settings)
+    hide_all = poster_edits.parse_edits({"text": {k: {"hidden": True} for k in poster_edits.TEXT_KEYS}})
+    plain = ps.standard_shapes(roads, water, parks, xlim, ylim, THEME, TEXTS,
+                               ps.PlotterSettings(300, 400, 0.3, 0.3, style="standard"), hide_all)
+    assert _map_shapes(shapes) == _map_shapes(plain)
+    assert any(s.key == "text" for s in shapes)
+
+
+def test_standard_none_knockout_keeps_erase_regions():
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    region = box(100, 150, 200, 250)
+    edits = poster_edits.parse_edits({"erase": [[list(p) for p in region.exterior.coords[:-1]]]})
+    settings = ps.PlotterSettings(300, 400, 0.3, 0.3, style="standard", text_knockout="none")
+    shapes = ps.standard_shapes(roads, water, parks, xlim, ylim, THEME, TEXTS, settings, edits)
+    inner = region.buffer(-0.01)
+    for shape in shapes:
+        if shape.key in ("text", "bg"):
+            continue
+        for pts in shape.paths:
+            geom = LineString(pts) if shape.width is not None else Polygon(pts)
+            assert not geom.intersects(inner), shape.key
+
+
+@pytest.mark.parametrize("style", ["plotter", "standard"])
+def test_halo_render_keeps_map_off_text(tmp_path, style):
+    roads, water, parks, xlim, ylim = _synthetic_inputs()
+    settings = ps.PlotterSettings(300, 400, 0.3, 0.3, style=style, text_knockout="halo")
+    out = tmp_path / "poster.svg"
+    (ps.render if style == "plotter" else ps.render_standard)(
+        out, roads, water, parks, xlim, ylim, THEME, TEXTS, settings)
+    _, halo = ps.layout_text(TEXTS, 300, 400, 0.3, **ps.text_options(settings))
+    inner = halo.buffer(-0.01)
+    for g in _parse(out).iter(f"{SVG}g"):
+        if g.get("data-key") in (None, "text", "bg"):
+            continue
+        for pts in _paths(g):
+            if len(pts) >= 2:
+                assert not LineString(pts).intersects(inner), g.get("data-key")

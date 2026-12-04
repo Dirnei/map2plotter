@@ -24,6 +24,7 @@ WEIGHTS = ("Regular", "Bold")
 
 # Plotter text options (here so the web server can validate them without the renderer)
 TITLE_FILLS = ("outline", "hatch", "solid")  # What the pen draws inside the outlined city title
+KNOCKOUT_MODES = ("box", "halo", "none")  # Map kept clear behind the text; "none" is standard only
 # Single-line (Hershey) styles for the small plotter text lines
 LINE_FONTS = ("futural", "futuram", "rowmans", "rowmand", "timesr", "scripts", "gothiceng")
 DEFAULT_LINE_FONT = "futural"

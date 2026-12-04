@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import map2plotter.poster as cmp
-from map2plotter import osm_cache
+from map2plotter import osm_cache, plotter
 
 LAT, LON = 48.0, 11.0
 THEME = {
@@ -390,3 +390,44 @@ def test_cache_only_font_offline(cli, monkeypatch):
     out = cli.tmp / "lora.svg"
     cli("--cache-only", "--style", "standard", "--font", "Lora", "--output", str(out))
     assert out.exists()
+
+
+# --- Text knockout ----------------------------------------------------------------
+
+
+def _capture_settings(monkeypatch):
+    seen = []
+    real = plotter.render_standard
+
+    def spy(*args, **kwargs):
+        seen.append(args[8])  # settings
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(plotter, "render_standard", spy)
+    return seen
+
+
+@pytest.mark.parametrize("mode", ["halo", "none"])
+def test_text_knockout_reaches_settings(cli, monkeypatch, mode):
+    seen = _capture_settings(monkeypatch)
+    out = cli.tmp / "s.svg"
+    cli("--style", "standard", "--text-knockout", mode, "--output", str(out))
+    assert seen[0].text_knockout == mode
+    assert out.exists()
+
+
+def test_text_knockout_default_is_box(cli, monkeypatch):
+    seen = _capture_settings(monkeypatch)
+    cli("--style", "standard", "--output", str(cli.tmp / "s.svg"))
+    assert seen[0].text_knockout == "box"
+
+
+def test_unknown_text_knockout_rejected(cli):
+    assert exit_code(cli, "--text-knockout", "blur") == 2
+    assert cli.calls == []
+
+
+def test_plotter_rejects_no_knockout(cli, capsys):
+    assert exit_code(cli, "--text-knockout", "none") == 1
+    assert "--style standard" in capsys.readouterr().out
+    assert cli.calls == []

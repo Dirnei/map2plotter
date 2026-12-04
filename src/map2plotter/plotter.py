@@ -156,6 +156,7 @@ FILL_MODES = ("hatch", "concentric")
 TITLE_FILLS = fonts.TITLE_FILLS
 LINE_FONTS = fonts.LINE_FONTS
 DEFAULT_LINE_FONT = fonts.DEFAULT_LINE_FONT
+KNOCKOUT_MODES = fonts.KNOCKOUT_MODES
 
 
 @dataclass
@@ -176,6 +177,7 @@ class PlotterSettings:
     font: str = fonts.DEFAULT_FONT  # Bundled family for the city title (and all text in standard style)
     line_font: str = DEFAULT_LINE_FONT  # Stroke font of the small plotter text lines
     title_fill: str = "outline"  # Plotter city title: 'outline', 'hatch' or 'solid'
+    text_knockout: str = "box"  # Map kept clear behind the text: 'box', 'halo' or 'none' (standard only)
     safety_mm: float = 3.0  # Print PDFs: text closer to the cut than this gets a warning
     icc_profile: object = None  # Print PDFs: color_management.Profile for CMYK output (None: RGB)
     title: str | None = None  # Print PDFs: document title
@@ -672,11 +674,46 @@ def _layout(texts, width_mm, height_mm, pen, edits=None, style="plotter",
 
 
 def text_options(settings):
-    """The _layout keyword arguments a PlotterSettings selects."""
-    return {"style": settings.style, "font": settings.font, "line_font": settings.line_font}
+    """The layout_text keyword arguments a PlotterSettings selects."""
+    return {"style": settings.style, "font": settings.font, "line_font": settings.line_font,
+            "knockout": settings.text_knockout}
 
 
-def layout_text(texts, width_mm, height_mm, pen, edits=None, **options):
+def _fill_small_holes(geom, min_area):
+    """Close holes smaller than min_area (mm²), e.g. inside letter counters: map specks there look like dirt."""
+    def fill(poly):
+        keep = [r for r in poly.interiors if Polygon(r).area >= min_area]
+        return Polygon(poly.exterior, keep)
+    polys = geom.geoms if hasattr(geom, "geoms") else [geom]
+    return unary_union([fill(p) for p in polys if isinstance(p, Polygon)])
+
+
+def knockout_area(layout, pen, mode="box"):
+    """
+    The area (mm) kept free of map behind the text.
+
+    'box' grows each line's bounding box with square corners, 'halo' grows the
+    letters and strokes themselves with round corners, 'none' keeps nothing free.
+    """
+    if mode not in KNOCKOUT_MODES:
+        raise ValueError(f"Unknown text knockout '{mode}'")
+    padding = max(2.0, 3 * pen)
+    if mode == "none":
+        return MultiPolygon()
+    if mode == "halo":
+        parts = []
+        if not layout.glyphs.is_empty:
+            parts.append(layout.glyphs.buffer(padding, quad_segs=8))
+        if layout.strokes:
+            # A stroke's ink reaches half a pen past its centre line. Noding first: GEOS
+            # leaves stray holes when buffering self-crossing strokes (the loops of an 8).
+            lines = shapely.node(MultiLineString(layout.strokes))
+            parts.append(lines.buffer(padding + pen / 2, quad_segs=8))
+        return _fill_small_holes(unary_union(parts), padding ** 2) if parts else MultiPolygon()
+    return unary_union([b.buffer(padding, join_style="mitre") for b in layout.boxes.values()])
+
+
+def layout_text(texts, width_mm, height_mm, pen, edits=None, knockout="box", **options):
     """
     Place poster text as in the raster layout.
 
@@ -686,15 +723,14 @@ def layout_text(texts, width_mm, height_mm, pen, edits=None, **options):
         width_mm, height_mm: Page size
         pen: Pen width in mm (sets knockout padding)
         edits: Optional poster_edits.Edits (text offsets and hidden lines)
+        knockout: Knockout mode, see knockout_area
         options: style, font and line_font, see _layout
 
     Returns:
         (TextLayout, knockout polygon)
     """
     layout = _layout(texts, width_mm, height_mm, pen, edits, **options)
-    padding = max(2.0, 3 * pen)
-    knockout = unary_union([b.buffer(padding, join_style="mitre") for b in layout.boxes.values()])
-    return layout, knockout
+    return layout, knockout_area(layout, pen, knockout)
 
 
 def text_boxes(texts, width_mm, height_mm, pen=0.3, **options):

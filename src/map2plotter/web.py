@@ -104,6 +104,7 @@ class CustomizeConfig(BaseModel):
     font: str = fonts.DEFAULT_FONT
     line_font: str = fonts.DEFAULT_LINE_FONT  # Plotter only
     title_fill: str = "outline"  # Plotter only
+    text_knockout: str = "box"  # Map kept clear behind the text: box, halo or none (standard only)
     colors: Optional[dict] = None  # {pen colour key: '#rrggbb'} overrides
     edits: Optional[dict] = None
 
@@ -132,15 +133,16 @@ class CustomizeConfig(BaseModel):
     def _strip(cls, value):
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("font", "line_font", "title_fill", mode="before")
+    @field_validator("font", "line_font", "title_fill", "text_knockout", mode="before")
     @classmethod
     def _default_text_option(cls, value, info):
-        defaults = {"font": fonts.DEFAULT_FONT, "line_font": fonts.DEFAULT_LINE_FONT, "title_fill": "outline"}
+        defaults = {"font": fonts.DEFAULT_FONT, "line_font": fonts.DEFAULT_LINE_FONT, "title_fill": "outline",
+                    "text_knockout": "box"}
         return defaults[info.field_name] if value in ("", None) else value
 
 
-def text_option_errors(font, line_font, title_fill):
-    """Check the font options; returns (canonical font name, {field: error message})."""
+def text_option_errors(font, line_font, title_fill, text_knockout="box", style="plotter"):
+    """Check the text options; returns (canonical font name, {field: error message})."""
     errors = {}
     try:
         font = fonts.resolve_family(font)
@@ -150,12 +152,18 @@ def text_option_errors(font, line_font, title_fill):
         errors["line_font"] = f"Unknown line font '{line_font}'"
     if title_fill not in fonts.TITLE_FILLS:
         errors["title_fill"] = f"Unknown title fill '{title_fill}'"
+    if text_knockout not in fonts.KNOCKOUT_MODES:
+        errors["text_knockout"] = f"Unknown text background '{text_knockout}'"
+    elif text_knockout == "none" and style != "standard":
+        errors["text_knockout"] = "No text background is only available in standard mode"
     return font, errors
 
 
-def text_option_args(font, line_font, title_fill, style):
+def text_option_args(font, line_font, title_fill, style, text_knockout="box"):
     """CLI options for the text (defaults omitted; the plotter-only ones only for plotter posters)."""
     args = [] if font == fonts.DEFAULT_FONT else ["--font", font]
+    if text_knockout != "box":
+        args += ["--text-knockout", text_knockout]
     if style == "plotter":
         if line_font != fonts.DEFAULT_LINE_FONT:
             args += ["--line-font", line_font]
@@ -268,7 +276,8 @@ def validate_customize(data):
             if value is not None and value < config.pen_width and name not in errors:
                 errors[name] = f"{label} must not be less than the pen width"
 
-    config.font, text_errors = text_option_errors(config.font, config.line_font, config.title_fill)
+    config.font, text_errors = text_option_errors(config.font, config.line_font, config.title_fill,
+                                                  config.text_knockout, config.style)
     errors.update(text_errors)
 
     if config.bleed < 0:
@@ -369,7 +378,7 @@ def customize_args(c, all_themes=None):
         if value:
             args += _opt(flag, value)
     args += ["--pen-width", _num(c.pen_width)]
-    args += text_option_args(c.font, c.line_font, c.title_fill, c.style)
+    args += text_option_args(c.font, c.line_font, c.title_fill, c.style, c.text_knockout)
     if c.style != "plotter":
         return args + ["--style", c.style]  # Fill and spacing options only apply to pen paths
     for flag, value in (
@@ -737,10 +746,13 @@ async def load(request: Request):
     style = data.get("style") or "plotter"
     if style not in ("plotter", "standard"):
         errors["style"] = f"Unknown style '{style}'"
+    text_knockout = data.get("text_knockout") or "box"
     font, text_errors = text_option_errors(
         data.get("font") or fonts.DEFAULT_FONT,
         data.get("line_font") or fonts.DEFAULT_LINE_FONT,
         data.get("title_fill") or "outline",
+        text_knockout,
+        style,
     )
     errors.update(text_errors)
     if errors:
@@ -751,7 +763,7 @@ async def load(request: Request):
     if style != "plotter":
         args += ["--style", style]
     args += text_option_args(font, data.get("line_font") or fonts.DEFAULT_LINE_FONT,
-                             data.get("title_fill") or "outline", style)
+                             data.get("title_fill") or "outline", style, text_knockout)
 
     def loaded():
         SESSION.location, SESSION.loaded = loc, True

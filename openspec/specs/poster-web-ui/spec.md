@@ -37,13 +37,14 @@ The page SHALL provide inputs for every poster option of the `map2plotter` CLI, 
 - display city and display country
 - font family, chosen from the bundled families
 - small-text line style and city title fill (plotter mode only)
+- text background (text knockout mode)
 - pen width, hatch spacing, water and parks fill mode (`hatch` or `concentric`), water and parks line spacing, water outline
 
 Defaults SHALL match the CLI defaults. The page SHALL NOT offer a choice of output resolution. Plotter-only inputs SHALL be greyed out in standard mode.
 
 #### Scenario: Defaults match CLI
 - **WHEN** the page is opened
-- **THEN** the theme is `terracotta`, the distance is 18000, the width is 300 mm, the height is 400 mm, the pen width is 0.3, both fill modes are `hatch`, the water outline is off, the font is Roboto, the line style is `futural` and the title fill is `outline`
+- **THEN** the theme is `terracotta`, the distance is 18000, the width is 300 mm, the height is 400 mm, the pen width is 0.3, both fill modes are `hatch`, the water outline is off, the font is Roboto, the line style is `futural`, the title fill is `outline` and the text background is `box`
 
 #### Scenario: No print options
 - **WHEN** a map is loaded and Customize is shown
@@ -61,6 +62,14 @@ Defaults SHALL match the CLI defaults. The page SHALL NOT offer a choice of outp
 - **WHEN** a preview or export request names a font that is not bundled
 - **THEN** the server rejects it with a validation error for the font field
 
+#### Scenario: Text background choices per mode
+- **WHEN** the mode is Standard
+- **THEN** the text background select offers `box`, `halo` and `none`; in Plotter mode it offers only `box` and `halo`
+
+#### Scenario: None reset when switching to plotter
+- **WHEN** the text background is `none` and the mode is switched to Plotter
+- **THEN** the text background becomes `box` and the preview updates
+
 ### Requirement: Theme selection with preview
 The page SHALL offer all themes found in the themes directory as colour presets in the pens list ("Start from theme"), by display name. The theme list SHALL reflect the directory contents when the page loads. Choosing a theme SHALL set every pen colour from it, and it SHALL be the base theme for the export's file name and colour overrides.
 
@@ -76,6 +85,7 @@ The server SHALL validate a submitted configuration before running anything, and
 - the theme must exist
 - the hatch spacing, water spacing and parks spacing must each not be less than the pen width
 - fill modes must be `hatch` or `concentric`
+- the text knockout mode must be `box`, `halo` or `none`, and `none` only with the standard style
 - colour overrides must use pen colour keys and six-digit hex colours
 - the edit list must be valid
 
@@ -104,6 +114,14 @@ Customize previews and exports SHALL be rejected when no location has been loade
 #### Scenario: Old print fields ignored
 - **WHEN** an export request contains `"format": "png", "dpi": 300`
 - **THEN** the export runs as a plotter SVG export and the executed command contains neither `--format` nor `--dpi`
+
+#### Scenario: None rejected with plotter style
+- **WHEN** a preview request has the plotter style and the text knockout `none`
+- **THEN** the server responds with a validation error for the text knockout field, and no process is started
+
+#### Scenario: Knockout passed to the CLI
+- **WHEN** an export request has the standard style and the text knockout `halo`
+- **THEN** the executed command contains `--text-knockout halo`
 
 ### Requirement: Invoke the existing CLI
 Every load, preview and export SHALL run the poster CLI as a separate process, as `python -m map2plotter` using the same Python interpreter as the server. The server SHALL pass the configuration as a command-line argument list, never through a shell. Options left empty SHALL be omitted, so the CLI defaults apply.

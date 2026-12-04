@@ -680,3 +680,47 @@ def test_export_passes_profile_only_for_pdf(profiles, cmyk_profile_path, env):
     assert "--icc-profile" in pdf["command"] and "shop.icc" in pdf["command"]
     res = client.post("/api/export", json={"theme": "noir", "style": "standard", "pdf": True, "icc_profile": "nope.icc"})
     assert res.status_code == 422 and "icc_profile" in res.json()["errors"]
+
+
+# --- Text knockout ------------------------------------------------------------------
+
+
+def test_text_knockout_args():
+    assert "--text-knockout" not in web.customize_args(_custom())
+    assert "--text-knockout" not in web.customize_args(_custom(text_knockout=""))  # Blank: box
+    args = web.customize_args(_custom(style="standard", text_knockout="halo"))
+    assert args[args.index("--text-knockout") + 1] == "halo"
+    args = web.customize_args(_custom(text_knockout="halo"))  # Plotter too
+    assert args[args.index("--text-knockout") + 1] == "halo"
+
+
+@pytest.mark.parametrize("data", [
+    {"text_knockout": "blur"},
+    {"text_knockout": "none"},  # Plotter is the default style
+    {"text_knockout": "none", "style": "plotter"},
+])
+def test_text_knockout_validation(env, data):
+    _, errors = web.validate_customize(data)
+    assert "text_knockout" in errors
+
+
+def test_no_knockout_allowed_in_standard(env):
+    custom, errors = web.validate_customize({"text_knockout": "none", "style": "standard"})
+    assert not errors
+    assert "--text-knockout" in web.customize_args(custom)
+
+
+def test_text_knockout_in_preview_and_load(env):
+    client, _, fake_cli = env
+    load_paris(client, fake_cli)
+    res = client.post("/api/preview", json={"theme": "noir", "text_knockout": "none"})
+    assert res.status_code == 422 and "text_knockout" in res.json()["errors"]
+    job = client.post("/api/export", json={"theme": "noir", "style": "standard", "text_knockout": "halo"}).json()
+    run_to_end(client, job["id"])
+    assert "--text-knockout halo" in job["command"]
+    res = client.post("/api/load", json={"city": "Paris", "country": "France", "text_knockout": "none"})
+    assert res.status_code == 422 and "text_knockout" in res.json()["errors"]
+    load = client.post("/api/load", json={"city": "Paris", "country": "France", "style": "standard",
+                                          "text_knockout": "none"}).json()
+    run_to_end(client, load["id"])
+    assert "--text-knockout none" in load["command"]

@@ -91,6 +91,7 @@ Every run writes one SVG to `posters/<city>_<theme>_<timestamp>.svg` (or one per
 | `--font` | | Font family for the text, one of the [bundled fonts](#fonts) (case does not matter) | `Roboto` |
 | `--line-font` | | Single-line pen font for the small plotter text (country, coordinates, credit): `futural`, `futuram`, `rowmans`, `rowmand`, `timesr`, `scripts` or `gothiceng` | `futural` |
 | `--title-fill` | | Inside the outlined plotter city title: `outline` (nothing), `hatch` (lines at `--hatch-spacing`) or `solid` (contours one pen width apart, looks filled) | `outline` |
+| `--text-knockout` | | Map kept clear behind the text: `box` (a padded rectangle per line), `halo` (a margin around the letters and lines themselves) or `none` (the map runs under the text; `--style standard` only) | `box` |
 | `--display-city` / `--display-country` | `-dc` / `-dC` | Text on the poster instead of the city/country name | |
 | `--country-label` | | Override the country line | |
 | `--edits` | | Apply an [edit list](#edit-lists) | |
@@ -118,6 +119,9 @@ map2plotter -c "Rome" -C "Italy" -d 8000 -t japanese_ink --color water=#1f5fa8
 # Playfair Display title, filled solid by the pen, serif small text
 map2plotter -c "Vienna" -C "Austria" -d 6000 --font "Playfair Display" --title-fill solid --line-font rowmans
 
+# Standard poster with the map running close around the letters
+map2plotter -c "Venice" -C "Italy" -d 3000 --style standard --text-knockout halo
+
 # Re-render from cached data only (no downloads)
 map2plotter -c "Venice" -C "Italy" -d 3000 --cache-only -o venice.svg
 ```
@@ -128,7 +132,7 @@ Distance guide: 4000–6000 m for small or dense cities (Venice, Amsterdam's old
 
 - **Roads** keep the road hierarchy. A road wider than the pen is filled with parallel strokes; narrower roads get a single centerline. Where roads overlap, only the more important road is drawn.
 - **Water and parks** are hatch-filled at different angles, or filled with concentric contours. Roads are left out of the fill. Water can get an outline; the fill then keeps one spacing away from it.
-- **Text:** the city name is drawn as the letter outlines (outer edges and the holes of letters like O) of the chosen font's Bold weight, optionally filled with hatch lines or solid contours (`--title-fill`). The small lines (country, coordinates, OpenStreetMap attribution) are too small for outlines, so they are drawn with a single-stroke (Hershey) font, `--line-font`. The map is cleared behind all text. Fonts cover Latin script (the Hershey fonts draw accented letters without their accents); other scripts (e.g. CJK, Arabic) are skipped with a warning. Use a Latin `--display-city` for those cities.
+- **Text:** the city name is drawn as the letter outlines (outer edges and the holes of letters like O) of the chosen font's Bold weight, optionally filled with hatch lines or solid contours (`--title-fill`). The small lines (country, coordinates, OpenStreetMap attribution) are too small for outlines, so they are drawn with a single-stroke (Hershey) font, `--line-font`. The map is cleared behind all text, as a padded box per line or, with `--text-knockout halo`, around the letters themselves. Fonts cover Latin script (the Hershey fonts draw accented letters without their accents); other scripts (e.g. CJK, Arabic) are skipped with a warning. Use a Latin `--display-city` for those cities.
 - **Pens:** every distinct colour becomes its own Inkscape layer, so you can plot one pen after another. Inside a layer, each element type (water, parks, each road class, text) has its own labelled group. There is no background: use coloured paper instead.
 - **Size:** the SVG page is in millimetres (1 SVG unit = 1 mm), with every path inside the page.
 

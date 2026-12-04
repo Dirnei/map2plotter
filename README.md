@@ -56,7 +56,7 @@ To stop it: `docker compose down`. To update to the newest version: `docker comp
    - **Layers**: one colour per element (water, parks, each road class, text, and the background in standard mode). In plotter mode, elements with the same colour share a pen. Start from a theme, or use a single black pen.
    - **Lines and fills** (plotter): pen width, hatched or contour fill for water and parks, and line spacing.
    - **Print** (standard): the bleed around the PDF, the safety margin for text, the colour profile (RGB, or CMYK with your print shop's ICC profile), and optional cut and safety lines on the preview.
-   - **Text**: font, and in plotter mode the city fill and the pen font of the small lines.
+   - **Text**: font, the text background (a box behind each line, a halo around the letters, or in standard mode none, so the map runs under the text), and in plotter mode the city fill and the pen font of the small lines.
    - **Edit the preview**: erase parts of the map, drag the text, hide lines.
 3. **Export SVG** writes the poster to `posters/`. In standard mode, **Export PDF** writes the print file.
 

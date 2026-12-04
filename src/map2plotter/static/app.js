@@ -637,10 +637,12 @@ function offerReload() {
 
 let layoutTimer = null;
 
-/** The font options (text boxes and the first preview depend on them). */
+/** The text options (text boxes and the first preview depend on them). */
 function textOptions() {
-  const { font, line_font, title_fill } = customizeForm.elements;
-  return { font: font.value, line_font: line_font.value, title_fill: title_fill.value };
+  const { font, line_font, title_fill, text_knockout } = customizeForm.elements;
+  return {
+    font: font.value, line_font: line_font.value, title_fill: title_fill.value, text_knockout: text_knockout.value,
+  };
 }
 
 async function refreshLayout() {
@@ -864,6 +866,14 @@ function updateStyleHint() {
     ? "Every line is set in the font, the city in bold. Characters it can't draw, such as CJK, are left out. Drag a line on the sheet to move it."
     : "The pen traces the outline of the city in the font's bold; the smaller lines use a single-stroke pen font. Characters a font can't draw, such as CJK, are left out. Drag a line on the sheet to move it.";
   for (const row of $("pens").children) if (row.dataset.key === "bg") row.hidden = style !== "standard";
+  // No text background only in standard mode: the pen would draw the map through the letters
+  const knockout = customizeForm.elements.text_knockout;
+  const none = knockout.querySelector('option[value="none"]');
+  none.hidden = none.disabled = style !== "standard";
+  if (style !== "standard" && knockout.value === "none") {
+    knockout.value = "box";
+    save(formValues(customizeForm));
+  }
 }
 customizeForm.elements.all_themes.addEventListener("change", () => save(formValues(customizeForm)));
 customizeForm.elements.bleed.addEventListener("input", updatePrintSize);

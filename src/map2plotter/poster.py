@@ -493,6 +493,9 @@ Examples:
   # Playfair Display title, filled solid by the pen
   map2plotter -c "Venice" -C "Italy" -d 3000 --font "Playfair Display" --title-fill solid
 
+  # Standard poster with the map running close around the letters
+  map2plotter -c "Venice" -C "Italy" -d 3000 --style standard --text-knockout halo
+
   # List themes and fonts
   map2plotter --list-themes
   map2plotter --list-fonts
@@ -518,6 +521,7 @@ Options:
   --font            Font family for the text (default: Roboto); --list-fonts lists them
   --line-font       Single-line pen font for small plotter text (default: futural)
   --title-fill      Plotter city title fill: outline, hatch or solid (default: outline)
+  --text-knockout   Map kept clear behind text: box, halo or none (standard only) (default: box)
   --cache-only      Never download map data or geocode; fail if not cached
   --output, -o      Write the poster to this .svg file
   --edits           JSON edit list (erase regions, text offsets, hidden layers)
@@ -751,6 +755,13 @@ Examples:
              "spacing) or 'solid' (contours one pen width apart) (default: outline)",
     )
     parser.add_argument(
+        "--text-knockout",
+        choices=plotter.KNOCKOUT_MODES,
+        default="box",
+        help="Map kept clear behind the text: 'box' (padded rectangle per line), 'halo' (around the "
+             "letters) or 'none' (map under the text, --style standard only) (default: box)",
+    )
+    parser.add_argument(
         "--cache-only",
         action="store_true",
         help="Never download map data or geocode; fail if the data is not cached",
@@ -829,6 +840,10 @@ def main(argv=None):
     except fonts.FontError as e:
         print(f"Error: --font: {e}")
         sys.exit(1)
+    if args.text_knockout == "none" and args.style != "standard":
+        print("Error: --text-knockout none is only available with --style standard "
+              "(the pen would draw the map through the letters).")
+        sys.exit(1)
     plotter_settings = plotter.PlotterSettings(
         args.width, args.height, args.pen_width, hatch_spacing,
         water_fill=args.water_fill,
@@ -840,6 +855,7 @@ def main(argv=None):
         font=font,
         line_font=args.line_font,
         title_fill=args.title_fill,
+        text_knockout=args.text_knockout,
     )
 
     if args.output:
